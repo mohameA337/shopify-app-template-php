@@ -286,7 +286,7 @@ export default function Orders() {
             selectable={false}
             condensed={smDown}
             loading={orders.isFetching}
-            emptyState={orders.isLoading ? <div className="ord-empty">Loading orders…</div> : emptyState}
+            emptyState={orders.isLoading ? <div className="ord-empty">Loading orders…</div> : orders.error ? <div className="ord-empty" /> : emptyState}
             headings={[{ title: "Order" }, { title: "Date" }, { title: "Customer" }, { title: "Source" }, { title: "Total", alignment: "end" }, { title: "Status" }]}
             pagination={{
               hasPrevious: cursors.length > 0 && !orders.isFetching,

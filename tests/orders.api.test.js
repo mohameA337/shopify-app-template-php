@@ -18,6 +18,10 @@ beforeEach(() => {
     if (request.query.includes("metafieldDefinition(")) {
       return new Response(JSON.stringify({ data: { metafieldDefinition: { id: "def-1", capabilities: { adminFilterable: { enabled: true } } } } }));
     }
+    // New drafts are ready at once here, unless a test queues another answer.
+    if (request.query.includes("ready order { id }") && !answers[0]?.data?.draftOrder?.hasOwnProperty("ready")) {
+      return new Response(JSON.stringify({ data: { draftOrder: { ready: true, order: null } } }));
+    }
     sent.push(request);
     const next = answers.shift();
     if (next instanceof Error) throw next;
@@ -136,7 +140,7 @@ test("a refused completion deletes the draft and reports why", async () => {
   reply({ draftOrders: { nodes: [] } });
   reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
   reply({ draftOrderComplete: { draftOrder: null, userErrors: [{ message: "Snowboard is out of stock." }] } });
-  reply({ draftOrder: { id: "D1", tags: [], order: null } });
+  reply({ draftOrder: { id: "D1", ready: true, tags: [], order: null } });
   reply({ draftOrderDelete: { deletedId: "D1" } });
   await assert.rejects(createOrder(order, { submissionId: "abc", codTermsId: "T" }), (e) => e instanceof OrderRefused && e.message === "Snowboard is out of stock.");
   assert.match(sent[4].query, /draftOrderDelete/);
@@ -195,7 +199,7 @@ test("Shopify errors become readable messages", async () => {
   answers.push({ status: 500 });
   await assert.rejects(priceOrder(order), ShopifyUnreachable);
   answers.push({ errors: [{ message: "Access denied" }] });
-  await assert.rejects(priceOrder(order), /doesn't have permission/);
+  await assert.rejects(priceOrder(order), /don't have permission/);
 });
 
 test("listOrders searches this app's orders and maps them to rows", async () => {
@@ -269,4 +273,38 @@ test("an order of gift cards needs no shipping", async () => {
   const quote = await priceOrder(order);
   assert.equal(quote.shippingNeeded, false);
   assert.equal(sent.length, 1, "no per-product checks");
+});
+
+test("a draft Shopify is still preparing is waited for, then completed", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  reply({ draftOrder: { ready: false, order: null } });
+  reply({ draftOrder: { ready: true, order: null } });
+  reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001" } }, userErrors: [] } });
+  tidied();
+  const created = await createOrder(order, { submissionId: "abc", codTermsId: "T", waitOptions: { tries: 3, delay: 1 } });
+  assert.deepEqual(created, { id: "O1", name: "#1001" });
+});
+
+test("a draft that is never ready is kept for Check status, not deleted as refused", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  reply({ draftOrder: { ready: false, order: null } });
+  reply({ draftOrderComplete: { draftOrder: null, userErrors: [{ message: "Draft order is not ready." }] } });
+  reply({ draftOrder: { id: "D1", ready: false, tags: [], order: null } });
+  await assert.rejects(
+    createOrder(order, { submissionId: "abc", codTermsId: "T", waitOptions: { tries: 1, delay: 1 } }),
+    (e) => e instanceof ShopifyError && !(e instanceof OrderRefused),
+  );
+  assert.equal(sent.some((r) => /draftOrderDelete/.test(r.query)), false);
+});
+
+test("naming unshippable products never breaks the price when a check fails", async () => {
+  const board = calculated().draftOrderCalculate.calculatedDraftOrder.lineItems[0];
+  const other = { ...board, name: "Other", variant: { ...board.variant, id: "gid://shopify/ProductVariant/2" } };
+  reply(calculated({ lineItems: [board, other], availableShippingRates: [] }));
+  answers.push({ status: 429 });
+  reply({ draftOrderCalculate: { calculatedDraftOrder: { availableShippingRates: [] } } });
+  const quote = await priceOrder(order);
+  assert.equal(quote.unshippable.length, 1, "the busy check is skipped, the other still reported");
 });

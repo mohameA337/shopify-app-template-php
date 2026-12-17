@@ -26,10 +26,14 @@ const EMPTY_FORM = {
   customDiscount: { type: "fixed", value: "" },
   shippingRate: null,
   submissionId: null, // set on the first submit; reused so retries can't duplicate
-  submittedKey: null, // the priced order that id was made for
+  submittedKey: null, // the exact order that id was made for
   draftId: null, // the Shopify draft made for it, once known
-  interrupted: false, // the last submit lost contact with Shopify
+  interrupted: false, // a submit started and Shopify hasn't confirmed the result
+  submittedAt: null, // when that submit started (Shopify's search needs ~1 minute to see a new draft)
 };
+
+// How long Shopify's search may take to show a new draft.
+const SEARCH_DELAY_MS = 90_000;
 
 // The form is kept in this browser tab so a reload or leaving the page loses
 // nothing (including an interrupted submission's id).
@@ -85,13 +89,16 @@ export default function CreateOrder() {
   const [busy, setBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const done = useRef(false);
+  const submitting = useRef(false);
 
   // 1. Store settings: currency, ship-to countries, cash-on-delivery terms.
   const store = useQuery("store", loadStore, { staleTime: Infinity, retry: 1 });
   const countries = store.data?.countries ?? [];
+  // The store's own country first when it ships there, else the first ship-to country.
+  const defaultCountry = countries.includes(store.data?.homeCountry) ? store.data.homeCountry : (countries[0] ?? "");
   useEffect(() => {
     if (countries.length && !countries.includes(form.address.countryCode)) {
-      setForm((f) => ({ ...f, address: { ...f.address, countryCode: countries[0], province: "", provinceCode: "" } }));
+      setForm((f) => ({ ...f, address: { ...f.address, countryCode: defaultCountry, province: "", provinceCode: "" } }));
     }
   }, [countries.join()]);
 
@@ -155,6 +162,14 @@ export default function CreateOrder() {
     if (isEmpty(form) && !form.interrupted) sessionStorage.removeItem(draftKey());
     else sessionStorage.setItem(draftKey(), JSON.stringify(form));
   }, [form]);
+
+  // While creating, warn before the tab is closed or reloaded.
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (event) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy]);
 
   // --- Validation -----------------------------------------------------------
   const allErrors = validateOrder({
@@ -258,7 +273,7 @@ export default function CreateOrder() {
   function handleCreateFailure(error) {
     setReviewing(false);
     if (error instanceof OrderRefused) {
-      setForm((f) => ({ ...f, submissionId: null, submittedKey: null, draftId: null }));
+      setForm((f) => ({ ...f, submissionId: null, submittedKey: null, draftId: null, interrupted: false, submittedAt: null }));
       setBanner({ tone: "critical", title: "Shopify didn't create the order", message: error.message });
     } else {
       setForm((f) => ({ ...f, interrupted: true }));
@@ -267,10 +282,12 @@ export default function CreateOrder() {
   }
 
   async function submit() {
-    if (busy) return;
+    // A ref, not state: two clicks in the same moment both see the old state.
+    if (busy || submitting.current) return;
     if (!store.data?.codTermsId) {
       return setBanner({ tone: "critical", title: "Can't create unpaid orders", message: "This store has no “Due on fulfillment” payment terms in Shopify." });
     }
+    submitting.current = true;
     setBusy(true);
     try {
       // 1. Price once more: if anything changed since the review, show the new total first.
@@ -285,17 +302,29 @@ export default function CreateOrder() {
         setPriceChanged(true);
         return;
       }
+      // The chosen shipping rate must still be offered (same name and price).
+      const chosen = form.shippingRate;
+      if (chosen && latest.shippingNeeded && !latest.shippingRates.some((r) => r.title === chosen.title && r.price.amount === chosen.price.amount)) {
+        cache.setQueryData(["price", settledKey], latest);
+        setReviewing(false);
+        return setBanner({ tone: "warning", title: "Shipping rates changed", message: "The shipping rate you chose isn't offered anymore. Choose a rate again." });
+      }
 
       // 2. Same order as last time → same id (a retry can't duplicate it).
-      //    Changed since an interrupted attempt → a new id, so an old draft is never completed by mistake.
-      const sameOrder = form.submissionId && form.submittedKey === pricingKey;
-      const submissionId = sameOrder ? form.submissionId : crypto.randomUUID();
-      const draftId = sameOrder ? form.draftId : null;
-      setForm((f) => ({ ...f, submissionId, submittedKey: pricingKey, draftId }));
-
-      // 3. Create it.
+      //    Anything changed since an interrupted attempt → a new id, so an old draft is never completed by mistake.
       const trimmed = Object.fromEntries(Object.entries(form.address).map(([key, value]) => [key, value.trim()]));
       const fullOrder = { ...pricingOrder, address: { ...trimmed, phone: normalizePhone(trimmed.phone) }, source: form.source, note: form.note.trim() };
+      const orderKey = JSON.stringify(fullOrder);
+      const sameOrder = form.submissionId && form.submittedKey === orderKey;
+      const submissionId = sameOrder ? form.submissionId : crypto.randomUUID();
+      const draftId = sameOrder ? form.draftId : null;
+      // Locked *before* anything is sent and saved right away, so a reload or a
+      // closed tab mid-create comes back locked, never ready to create a duplicate.
+      const next = { ...form, submissionId, submittedKey: orderKey, draftId, interrupted: true, submittedAt: Date.now() };
+      sessionStorage.setItem(draftKey(), JSON.stringify(next));
+      setForm(next);
+
+      // 3. Create it.
       const order = await createOrder(fullOrder, {
         submissionId,
         draftId,
@@ -306,6 +335,7 @@ export default function CreateOrder() {
     } catch (error) {
       handleCreateFailure(error);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -315,11 +345,17 @@ export default function CreateOrder() {
     try {
       const order = await checkSubmission({ submissionId: form.submissionId, draftId: form.draftId });
       if (order) return finish(order);
-      // Nothing found. The same id stays, so submitting the same order again is still protected.
-      setForm((f) => ({ ...f, interrupted: false }));
-      shopify.toast.show("Shopify has no record of this order. If you only just tried, wait a minute and check the Orders page.");
+      // Nothing found. Without the draft's id that's only certain once Shopify's
+      // search has had time to see a new draft; until then the form stays locked.
+      const waitMs = form.draftId ? 0 : (form.submittedAt ?? 0) + SEARCH_DELAY_MS - Date.now();
+      if (waitMs > 0) {
+        shopify.toast.show(`Not found yet. Shopify can take a minute to show a new order. Check again in ${Math.ceil(waitMs / 1000)} seconds.`);
+        return;
+      }
+      // The same id stays, so submitting the same order again is still protected.
+      setForm((f) => ({ ...f, interrupted: false, submittedAt: null }));
+      shopify.toast.show("Shopify has no record of this order. You can create it now.");
     } catch (error) {
-      if (error instanceof OrderRefused) setForm((f) => ({ ...f, interrupted: false }));
       handleCreateFailure(error);
     } finally {
       setBusy(false);
@@ -328,7 +364,7 @@ export default function CreateOrder() {
 
   function discard() {
     done.current = false;
-    setForm({ ...EMPTY_FORM, address: { ...EMPTY_ADDRESS, countryCode: countries[0] ?? "" } });
+    setForm({ ...EMPTY_FORM, address: { ...EMPTY_ADDRESS, countryCode: defaultCountry } });
     setShowErrors(false);
     setBanner(null);
     setCodeError(null);
@@ -348,7 +384,7 @@ export default function CreateOrder() {
 
       <div className="ord-page">
         <div className="ord-banners">
-          {form.interrupted && (
+          {form.interrupted && !busy && (
             <Banner
               tone="warning"
               title="This order might already exist"
@@ -359,6 +395,16 @@ export default function CreateOrder() {
             </Banner>
           )}
           <ErrorBanner error={store.error} title="Couldn't load your store settings" onRetry={() => store.refetch()} />
+          {store.data && !store.data.codTermsId && (
+            <Banner tone="critical" title="Can't create unpaid orders">
+              <p>This store has no “Due on fulfillment” payment terms in Shopify, which cash-on-delivery orders need.</p>
+            </Banner>
+          )}
+          {store.data && !countries.length && (
+            <Banner tone="critical" title="Your store doesn't ship anywhere">
+              <p>Add a shipping zone in Shopify under Settings → Shipping and delivery to take delivery orders.</p>
+            </Banner>
+          )}
           {banner && (
             <Banner tone={banner.tone} title={banner.title} onDismiss={() => setBanner(null)}>
               <p>{banner.message}</p>
