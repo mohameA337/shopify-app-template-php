@@ -1,6 +1,0 @@
-mutation DeleteDraft($id: ID!) {
-  draftOrderDelete(input: { id: $id }) {
-    deletedId
-    userErrors { field message }
-  }
-}

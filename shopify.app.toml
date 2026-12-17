@@ -11,6 +11,13 @@ scopes = "write_products,read_inventory,read_customers,write_orders,write_draft_
 optional_scopes = []
 use_legacy_install_flow = true
 
+# The order pages call the Shopify Admin API straight from the browser
+# (no app backend). "online" = each request runs as the logged-in staff member,
+# with their Shopify permissions.
+[access.admin]
+direct_api_mode = "online"
+embedded_app_direct_api_access = true
+
 [webhooks]
 api_version = "2026-10"
 

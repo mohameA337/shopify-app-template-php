@@ -1,6 +1,0 @@
-mutation CompleteDraft($id: ID!) {
-  draftOrderComplete(id: $id) {
-    draftOrder { id status order { id name currentTotalPriceSet { shopMoney { amount currencyCode } } } }
-    userErrors { field message }
-  }
-}
