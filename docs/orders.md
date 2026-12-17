@@ -121,16 +121,19 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
    3. **Creates a draft order** (`draftOrderCreate`) with the products, discounts,
       chosen shipping rate, address, payment terms and note. The draft is tagged
       `laravel-template-dev`, `source:<source>` and `submission-<id>`, so it can be
-      found again (duplicate protection, "Needs review").
+      found again (duplicate protection, "Needs review"). It also carries the
+      plain source tag (e.g. `WhatsApp`).
    4. **Completes it** (`draftOrderComplete`), which turns it into a real, unpaid
       order and adjusts stock. If Shopify refuses (e.g. out of stock), the draft
       is deleted (`draftOrderDelete`) so it can't be completed later with an old
       cart, and the reason is shown.
    5. **Tidies the order:** the source is saved in a hidden app field
       (`$app.source`, created by the app once per store with search filtering on),
-      and only then are the tags Shopify copied from the draft removed. If saving
-      the source fails, the tags stay, so the order never disappears from the list.
-      The order details then show no app tags or extra lines.
+      and only then are the internal tags Shopify copied from the draft removed
+      (`laravel-template-dev`, `source:…`, `submission-…`). The plain source tag
+      (e.g. `WhatsApp`) stays on purpose: it's how staff tell app orders from
+      storefront orders. If saving the source fails, all tags stay, so the order
+      never disappears from the list.
 
    The draft's id is saved in the form the moment the draft is created, so a
    later "Check status" looks it up directly instead of through Shopify's search
@@ -171,7 +174,9 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 ## How an app order differs from a storefront order
 
 Products, prices, discounts, shipping, tax, customer, address, notes and
-fulfillment look the same. These differ because Shopify decides them:
+fulfillment look the same. App orders carry one tag on purpose, their source
+(e.g. `WhatsApp`), so staff can tell them apart. These also differ because
+Shopify decides them:
 
 - **Payment:** "Payment due on fulfillment" (payment terms) instead of
   "Payment pending · Cash on Delivery (COD)". Draft orders can only be made unpaid
