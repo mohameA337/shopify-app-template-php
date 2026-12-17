@@ -67,7 +67,7 @@ them to Shopify). The only other request is to Shopify's public address service.
 | 6 | `createOrder` | find draft → `draftOrderCreate` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` | "Create order" in the review | **Yes**, creates the order |
 | 7 | `checkSubmission` | `draftOrder(id)` or `draftOrders(tag)` (→ `draftOrderComplete` → tidy) | "Check status" after an interruption | Only finishes this submission's draft |
 | — | `ensureSourceField` | `metafieldDefinition` (→ `metafieldDefinitionCreate`) | First tidy or list of a visit | Creates the hidden field once per store |
-| 8 | `listOrders` | `currentAppInstallation` (once), then `orders(query)` or `draftOrders(query)` | Orders page opens, filters, paging | No |
+| 8 | `listOrders` | `metafieldDefinition` check (once), then `orders(query)` or `draftOrders(query)` | Orders page opens, filters, paging | No |
 
 `createOrder` may also call `draftOrderDelete` (see step 6 below).
 
@@ -113,7 +113,12 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 6. **Create.** In the dialog, "Create order":
    1. **Prices once more.** If the total changed since the review (a price,
       stock or discount changed in Shopify), the new total is shown and nothing
-      is created yet.
+      is created yet. If the chosen shipping rate isn't offered anymore, staff
+      are asked to choose again.
+      Then the form is **locked and saved before anything is sent**, so a
+      reload, a closed tab or a crash mid-create comes back locked (with "Check
+      status"), never ready to create a duplicate. Closing the tab while creating
+      also asks for confirmation. A double click sends only one create.
    2. **Looks for this submission's draft** (`draftOrders` with the tag
       `submission-<id>`). Each submission gets a random id the first time it's
       sent; if a draft already exists, it's reused, so a retry can never create a
@@ -124,7 +129,10 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
       found again (duplicate protection, "Needs review"). It also carries the
       plain source tag (e.g. `WhatsApp`).
    4. **Completes it** (`draftOrderComplete`), which turns it into a real, unpaid
-      order and adjusts stock. If Shopify refuses (e.g. out of stock), the draft
+      order and adjusts stock. Shopify prepares a new draft in the background,
+      so the app first waits (up to ~5 seconds) for the draft's `ready` flag; a
+      draft still not ready is kept for "Check status", not treated as refused.
+      If Shopify refuses (e.g. out of stock), the draft
       is deleted (`draftOrderDelete`) so it can't be completed later with an old
       cart, and the reason is shown.
    5. **Tidies the order:** the source is saved in a hidden app field
@@ -137,9 +145,12 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 
    The draft's id is saved in the form the moment the draft is created, so a
    later "Check status" looks it up directly instead of through Shopify's search
-   (which can lag by up to a minute). If the order is changed after an
-   interruption, the next attempt uses a new submission id, so an old draft is
-   never completed by mistake.
+   (which can lag by up to a minute). When the id isn't known (the connection
+   dropped while the draft was being created), "Check status" keeps the form
+   locked for 90 seconds after the attempt even if search finds nothing, because
+   search may simply not show the draft yet. If anything in the order (products,
+   address, phone, note, source…) is changed after an interruption, the next
+   attempt uses a new submission id, so an old draft is never completed by mistake.
 7. **After success** a toast offers "View order", the saved form is cleared,
    and the page goes to Orders.
 
@@ -152,6 +163,9 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 | Shopify busy (rate limit) | "Shopify is busy. Wait a moment and try again." | Nothing was sent as a write |
 | Store has no shipping rate for the address | Message under Shipping; can't review | The merchant must add a rate in Shopify |
 | Page reloaded or left mid-order | "We restored the order you were working on." | The form, including an interrupted submission's id, is kept in this browser tab |
+| Page reloaded or closed *while creating* | The browser asks to confirm; afterwards the form is locked | The lock was saved before the create was sent; "Check status" finds the result |
+| A product can't be shipped to the address | Its name under Shipping | Shopify gives no rate for the whole order then; checked product by product (up to 20) |
+| Store has no "Due on fulfillment" terms, or ships nowhere | Red banner as soon as the page opens | Nothing can be created until the merchant fixes it in Shopify |
 
 ## Orders page
 
