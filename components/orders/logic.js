@@ -218,12 +218,19 @@ export function formatDay(day) {
   );
 }
 
-// The offset of `timeZone` from UTC on a given day, as "+02:00".
+// Minutes `timeZone` is ahead of UTC at a given instant.
+function offsetMinutes(instant, timeZone) {
+  const local = new Date(instant.toLocaleString("en-US", { timeZone }));
+  const utc = new Date(instant.toLocaleString("en-US", { timeZone: "UTC" }));
+  return Math.round((local - utc) / 60000);
+}
+
+// The UTC offset at local midnight starting `day`, as "+02:00". Checked twice so
+// a daylight-saving change on that day (Egypt changes at midnight) is right.
 function utcOffset(day, timeZone) {
-  const date = new Date(`${day}T12:00:00Z`);
-  const local = new Date(date.toLocaleString("en-US", { timeZone }));
-  const utc = new Date(date.toLocaleString("en-US", { timeZone: "UTC" }));
-  const minutes = Math.round((local - utc) / 60000);
+  const midnightUtc = new Date(`${day}T00:00:00Z`);
+  const guess = offsetMinutes(midnightUtc, timeZone);
+  const minutes = offsetMinutes(new Date(midnightUtc - guess * 60000), timeZone);
   const sign = minutes < 0 ? "-" : "+";
   const abs = Math.abs(minutes);
   return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
@@ -301,13 +308,18 @@ export const hasFilters = (state) => FILTER_KEYS.some((key) => state[key]);
 export const dateRangeError = ({ from, until }) =>
   from && until && from > until ? "The start date must be on or before the end date." : null;
 
-// Turns the list's filters into a Shopify search string. Only orders made by
-// this app (tagged APP_TAG). Typed text can't add filters of its own.
+// Turns the list's filters into a Shopify search string, limited to orders made
+// by this app. Typed text can't add filters of its own.
+//
+// Orders carry their source in the app's hidden field ($app.source); drafts and
+// older orders carry tags instead (`appTag`, "source:…").
 export function listSearch(state, { appTag, timeZone = "UTC" }) {
   const view = VIEWS.find((v) => v.id === state.view) ?? VIEWS[0];
   const filters = { ...state, ...view.filters }; // a tab always wins over the panel
   const drafts = view.id === "review";
-  const parts = [`tag:'${appTag}'`];
+  const either = (tag, field) => (drafts ? tag : `(${tag} OR ${field})`);
+
+  const parts = [either(`tag:'${appTag}'`, "metafields.$app.source:*")];
   if (drafts) parts.push("status:open");
 
   const words = state.q
@@ -317,7 +329,7 @@ export function listSearch(state, { appTag, timeZone = "UTC" }) {
     .filter(Boolean);
   if (words.length) parts.push(words.join(" ").toLowerCase()); // lowercase: OR/NOT aren't operators
 
-  if (filters.source) parts.push(`tag:'source:${filters.source}'`);
+  if (filters.source) parts.push(either(`tag:'source:${filters.source}'`, `metafields.$app.source:"${filters.source}"`));
   if (!drafts) {
     if (filters.payment) parts.push(`financial_status:${filters.payment.toLowerCase()}`);
     if (filters.fulfillment) parts.push(`fulfillment_status:${FULFILLMENT[filters.fulfillment].search}`);

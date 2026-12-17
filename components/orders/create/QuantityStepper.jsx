@@ -23,7 +23,7 @@ export function QuantityStepper({ id, label, value, onChange, error, disabled })
           value={value}
           disabled={disabled}
           onFocus={(e) => e.target.select()}
-          onChange={(e) => onChange(e.target.value.replace(/[^\d\u0660-\u0669\u06f0-\u06f9]/g, "").slice(0, 3))}
+          onChange={(e) => onChange(westernDigits(e.target.value).replace(/\D/g, "").slice(0, 3))}
           onBlur={() => current < 1 && onChange("1")}
           onKeyDown={(e) => {
             if (e.key === "ArrowUp" || e.key === "ArrowDown") {

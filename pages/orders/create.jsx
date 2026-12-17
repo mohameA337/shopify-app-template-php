@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "react-query";
 import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import { Banner, BlockStack, Layout, Page, Text, TextField, Card, Modal } from "@shopify/polaris";
-import { checkSubmission, createOrder, loadStore, OrderProblem, priceOrder } from "../../components/orders/api";
+import { checkSubmission, createOrder, loadStore, OrderProblem, OrderRefused, priceOrder } from "../../components/orders/api";
 import { addressRules, ShopifyUnreachable } from "../../components/orders/shopify";
 import { MAX_LINES, NOTE_LIMIT, SOURCES, fieldLabel, mergeSelection, normalizePhone, quantityError, validateOrder } from "../../components/orders/logic";
 import { adminUrl, ErrorBanner, useDebounced } from "../../components/orders/shared";
@@ -26,15 +26,26 @@ const EMPTY_FORM = {
   customDiscount: { type: "fixed", value: "" },
   shippingRate: null,
   submissionId: null, // set on the first submit; reused so retries can't duplicate
+  submittedKey: null, // the priced order that id was made for
+  draftId: null, // the Shopify draft made for it, once known
   interrupted: false, // the last submit lost contact with Shopify
 };
 
 // The form is kept in this browser tab so a reload or leaving the page loses
 // nothing (including an interrupted submission's id).
-const draftKey = () => `orders:draft:${window.shopify?.config?.shop ?? "shop"}`;
+// Bump the version when the form's shape changes so old saved forms are ignored.
+const draftKey = () => `orders:draft:v2:${window.shopify?.config?.shop ?? "shop"}`;
 const readDraft = () => {
   try {
-    return JSON.parse(sessionStorage.getItem(draftKey()) || "null");
+    const saved = JSON.parse(sessionStorage.getItem(draftKey()) || "null");
+    if (!saved) return null;
+    return {
+      ...EMPTY_FORM,
+      ...saved,
+      address: { ...EMPTY_ADDRESS, ...saved.address },
+      customDiscount: { ...EMPTY_FORM.customDiscount, ...saved.customDiscount },
+      items: Array.isArray(saved.items) ? saved.items : [],
+    };
   } catch {
     return null;
   }
@@ -63,9 +74,9 @@ export default function CreateOrder() {
   const navigate = useNavigate();
   const cache = useQueryClient();
   const [restored] = useState(() => readDraft());
-  const [form, setForm] = useState(() => (restored ? { ...EMPTY_FORM, ...restored } : EMPTY_FORM));
+  const [form, setForm] = useState(() => restored ?? EMPTY_FORM);
   const update = (field) => (value) => setForm((f) => ({ ...f, [field]: value }));
-  const [showRestored, setShowRestored] = useState(Boolean(restored) && !isEmpty({ ...EMPTY_FORM, ...restored }));
+  const [showRestored, setShowRestored] = useState(Boolean(restored) && !isEmpty(restored));
   const [showErrors, setShowErrors] = useState(false);
   const [codeError, setCodeError] = useState(null);
   const [banner, setBanner] = useState(null); // { tone, title, message }
@@ -131,9 +142,12 @@ export default function CreateOrder() {
   const rates = quote?.shippingRates;
   useEffect(() => {
     if (!rates) return;
-    const stillOffered = form.shippingRate && rates.some((r) => r.handle === form.shippingRate.handle);
-    if (!stillOffered) setForm((f) => ({ ...f, shippingRate: rates.length === 1 ? rates[0] : null }));
-  }, [rates?.map((r) => r.handle).join()]);
+    // Prices can change with the address or quantities (e.g. weight-based rates),
+    // so always keep the offered version of the chosen rate.
+    const current = form.shippingRate && rates.find((r) => r.handle === form.shippingRate.handle);
+    const next = current ?? (rates.length === 1 ? rates[0] : null);
+    if (JSON.stringify(next) !== JSON.stringify(form.shippingRate)) setForm((f) => ({ ...f, shippingRate: next }));
+  }, [JSON.stringify(rates)]);
 
   // 4. Save the draft for this tab.
   useEffect(() => {
@@ -145,11 +159,12 @@ export default function CreateOrder() {
   // --- Validation -----------------------------------------------------------
   const allErrors = validateOrder({ ...form, rules, shippingRates: quote && country ? rates : null });
   if (pricingProblem?.field === "items") allErrors.items = pricingProblem.message;
+  if (pricingProblem?.field === "customDiscount") allErrors.customDiscount = pricingProblem.message;
   if (codeError) allErrors.discountCode = codeError;
   // Before the first "Review", only show what can't wait: quantities and Shopify's answers.
   const errors = showErrors
     ? allErrors
-    : Object.fromEntries(Object.entries(allErrors).filter(([key]) => key.startsWith("quantity-") || (key === "items" && pricingProblem) || key === "discountCode"));
+    : Object.fromEntries(Object.entries(allErrors).filter(([key]) => key.startsWith("quantity-") || (pricingProblem && key === pricingProblem.field) || key === "discountCode"));
 
   const locked = form.interrupted || busy;
 
@@ -170,7 +185,10 @@ export default function CreateOrder() {
     update("items")(form.items.filter((item) => item.id !== id));
     shopify.toast.show(`Removed ${removed.title}`, {
       action: "Undo",
-      onAction: () => setForm((f) => ({ ...f, items: [...f.items.slice(0, index), removed, ...f.items.slice(index)] })),
+      onAction: () =>
+        setForm((f) =>
+          f.items.some((item) => item.id === removed.id) ? f : { ...f, items: [...f.items.slice(0, index), removed, ...f.items.slice(index)] },
+        ),
     });
   }
 
@@ -215,21 +233,31 @@ export default function CreateOrder() {
     sessionStorage.removeItem(draftKey());
     cache.invalidateQueries("orders");
     shopify.toast.show(`Order ${order.name} created`, { duration: 8000, action: "View order", onAction: () => window.open(adminUrl(order.id), "_top") });
-    navigate("/orders", { replace: true });
+    navigate("/orders", { replace: true, state: { created: order.id } });
   }
 
-  // What Shopify's answer means for the form.
-  function handleFailure(error) {
+  // Failures before anything is written (the last price check): just show them.
+  function handlePricingFailure(error) {
     setReviewing(false);
-    if (error instanceof ShopifyUnreachable) {
-      // The order may or may not exist: lock the form until someone checks.
-      setForm((f) => ({ ...f, interrupted: true }));
-    } else if (error instanceof OrderProblem) {
+    if (error instanceof OrderProblem) {
+      cache.invalidateQueries(["price", settledKey]); // re-check so the problem shows on its field
       setShowErrors(true);
     } else {
-      // Shopify refused, so nothing was created: fix it and submit again with a new id.
-      setForm((f) => ({ ...f, submissionId: null }));
+      setBanner({ tone: "critical", title: "Couldn't get the price from Shopify", message: error.message });
+    }
+  }
+
+  // Failures while creating. Only a clear "no" from Shopify means nothing was
+  // made; anything else (lost connection, Shopify busy or erroring) might have
+  // made a draft or order, so the form locks until "Check status".
+  function handleCreateFailure(error) {
+    setReviewing(false);
+    if (error instanceof OrderRefused) {
+      setForm((f) => ({ ...f, submissionId: null, submittedKey: null, draftId: null }));
       setBanner({ tone: "critical", title: "Shopify didn't create the order", message: error.message });
+    } else {
+      setForm((f) => ({ ...f, interrupted: true }));
+      if (!(error instanceof ShopifyUnreachable)) setBanner({ tone: "warning", title: "Shopify reported a problem", message: error.message });
     }
   }
 
@@ -239,20 +267,39 @@ export default function CreateOrder() {
       return setBanner({ tone: "critical", title: "Can't create unpaid orders", message: "This store has no “Due on fulfillment” payment terms in Shopify." });
     }
     setBusy(true);
-    const submissionId = form.submissionId ?? crypto.randomUUID();
-    setForm((f) => ({ ...f, submissionId }));
     try {
-      // Price once more: if anything changed since the review, show the new total first.
-      const latest = await priceOrder(pricingOrder);
+      // 1. Price once more: if anything changed since the review, show the new total first.
+      let latest;
+      try {
+        latest = await priceOrder(pricingOrder);
+      } catch (error) {
+        return handlePricingFailure(error);
+      }
       if (latest.total !== quote.total) {
         cache.setQueryData(["price", settledKey], latest);
         setPriceChanged(true);
         return;
       }
-      const fullOrder = { ...pricingOrder, address: { ...form.address, phone: normalizePhone(form.address.phone) }, source: form.source, note: form.note.trim() };
-      finish(await createOrder(fullOrder, submissionId, store.data.codTermsId));
+
+      // 2. Same order as last time → same id (a retry can't duplicate it).
+      //    Changed since an interrupted attempt → a new id, so an old draft is never completed by mistake.
+      const sameOrder = form.submissionId && form.submittedKey === pricingKey;
+      const submissionId = sameOrder ? form.submissionId : crypto.randomUUID();
+      const draftId = sameOrder ? form.draftId : null;
+      setForm((f) => ({ ...f, submissionId, submittedKey: pricingKey, draftId }));
+
+      // 3. Create it.
+      const trimmed = Object.fromEntries(Object.entries(form.address).map(([key, value]) => [key, value.trim()]));
+      const fullOrder = { ...pricingOrder, address: { ...trimmed, phone: normalizePhone(trimmed.phone) }, source: form.source, note: form.note.trim() };
+      const order = await createOrder(fullOrder, {
+        submissionId,
+        draftId,
+        codTermsId: store.data.codTermsId,
+        onDraftCreated: (id) => setForm((f) => ({ ...f, draftId: id })),
+      });
+      finish(order);
     } catch (error) {
-      handleFailure(error);
+      handleCreateFailure(error);
     } finally {
       setBusy(false);
     }
@@ -261,13 +308,14 @@ export default function CreateOrder() {
   async function checkStatus() {
     setBusy(true);
     try {
-      const order = await checkSubmission(form.submissionId);
+      const order = await checkSubmission({ submissionId: form.submissionId, draftId: form.draftId });
       if (order) return finish(order);
-      setForm((f) => ({ ...f, interrupted: false })); // nothing was created; same id stays, so resubmitting is safe
-      shopify.toast.show("No order was created. You can submit it again.");
+      // Nothing found. The same id stays, so submitting the same order again is still protected.
+      setForm((f) => ({ ...f, interrupted: false }));
+      shopify.toast.show("Shopify has no record of this order. If you only just tried, wait a minute and check the Orders page.");
     } catch (error) {
-      if (!(error instanceof ShopifyUnreachable)) setForm((f) => ({ ...f, interrupted: false }));
-      handleFailure(error);
+      if (error instanceof OrderRefused) setForm((f) => ({ ...f, interrupted: false }));
+      handleCreateFailure(error);
     } finally {
       setBusy(false);
     }
@@ -376,6 +424,8 @@ export default function CreateOrder() {
                 }}
                 quote={quote}
                 pricing={canPrice && !quoteIsCurrent && !pricing.error}
+                pricingError={canPrice && pricing.error && !pricingProblem ? pricing.error : null}
+                onRetryPricing={() => pricing.refetch()}
                 errors={errors}
                 disabled={locked}
                 onReview={openReview}

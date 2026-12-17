@@ -2,9 +2,9 @@
 // See docs/orders.md for the full flow and every request.
 
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "react-query";
-import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
+import { TitleBar } from "@shopify/app-bridge-react";
 import {
   Badge,
   Button,
@@ -21,7 +21,7 @@ import {
   useBreakpoints,
   useSetIndexFiltersMode,
 } from "@shopify/polaris";
-import { APP_TAG, checkSubmission, listOrders } from "../../components/orders/api";
+import { getOrder, listOrders } from "../../components/orders/api";
 import {
   ADDRESS_CHECK,
   FILTER_KEYS,
@@ -36,7 +36,6 @@ import {
   formatMoney,
   formatOrderDate,
   hasFilters,
-  listSearch,
   localDate,
   readListState,
 } from "../../components/orders/logic";
@@ -92,7 +91,6 @@ function AddressFlag({ check }) {
 
 export default function Orders() {
   const navigate = useNavigate();
-  const shopify = useAppBridge();
   const { smDown } = useBreakpoints();
   const timeZone = useMemo(staffTimeZone, []);
   const today = localDate(0, { timeZone });
@@ -123,35 +121,29 @@ export default function Orders() {
   useEffect(() => {
     if (debounced.trim() !== state.q) update({ q: debounced.trim() });
   }, [debounced]);
+  // Back/Forward can change the search in the URL; show it in the box.
+  useEffect(() => {
+    if (state.q !== typed.trim()) setTyped(state.q);
+  }, [state.q]);
 
   const { mode, setMode } = useSetIndexFiltersMode(hasFilters(state) ? IndexFiltersMode.Filtering : IndexFiltersMode.Default);
 
   // Shopify pages with cursors: remember the cursor of every page we've opened.
-  const query = listSearch(state, { appTag: APP_TAG, timeZone });
-  const [pages, setPages] = useState({ search: query.search, cursors: [] });
-  const cursors = pages.search === query.search ? pages.cursors : [];
-  const orders = useQuery(["orders", query.search, cursors.at(-1)], () => listOrders({ ...query, after: cursors.at(-1) }), {
+  const filterKey = JSON.stringify(state);
+  const [pages, setPages] = useState({ filterKey, cursors: [] });
+  const cursors = pages.filterKey === filterKey ? pages.cursors : [];
+  const orders = useQuery(["orders", filterKey, cursors.at(-1)], () => listOrders({ state, timeZone, after: cursors.at(-1) }), {
     keepPreviousData: true,
     retry: 1,
   });
-  const rows = orders.data?.rows ?? [];
+  // A just-created order (passed by the Create order page) may not be in
+  // Shopify's search yet; show it at the top of the unfiltered first page.
+  const createdId = useLocation().state?.created;
+  const created = useQuery(["order", createdId], () => getOrder(createdId), { enabled: Boolean(createdId) }).data;
+  const found = orders.data?.rows ?? [];
+  const showCreated = created && !hasFilters(state) && state.view === "all" && !cursors.length && !found.some((r) => r.id === created.id);
+  const rows = showCreated ? [created, ...found] : found;
   const next = orders.data?.next ?? null;
-
-  const [checking, setChecking] = useState(null);
-  const [checkError, setCheckError] = useState(null);
-  async function finishDraft(row) {
-    setChecking(row.id);
-    setCheckError(null);
-    try {
-      const order = row.submissionId ? await checkSubmission(row.submissionId) : null;
-      if (order) shopify.toast.show(`Order ${order.name} created`);
-      await orders.refetch();
-    } catch (error) {
-      setCheckError(error);
-    } finally {
-      setChecking(null);
-    }
-  }
 
   // --- Filters ----------------------------------------------------------------
   const view = VIEWS.find((v) => v.id === state.view);
@@ -185,7 +177,7 @@ export default function Orders() {
         {isReview && !applied.length && !state.q ? "Nothing to review" : "No orders found"}
       </Text>
       <Text as="p" tone="subdued">
-        {isReview ? "Every order started in this app was finished in Shopify." : "Try a different search or change the filters."}
+        {isReview ? "No drafts were left unfinished." : "Try a different search or change the filters."}
       </Text>
       {(state.q || applied.length > 0) && <Button onClick={clearFilters}>Clear filters</Button>}
     </div>
@@ -205,10 +197,12 @@ export default function Orders() {
     );
     const date = <time dateTime={row.date} title={formatFullDate(row.date, { timeZone })}>{formatOrderDate(row.date, { timeZone })}</time>;
     const total = <span className={row.cancelled ? "ord-subdued ord-num" : "ord-num"}>{formatMoney(row.money.amount, row.money.currencyCode)}</span>;
+    // An unfinished draft may hold old prices or stock, so it's reviewed (and
+    // completed or deleted) on Shopify's own draft page, never completed from here.
     const status = row.isDraft ? (
-      <Button size="slim" loading={checking === row.id} disabled={Boolean(checking)} onClick={() => finishDraft(row)}>
-        Check status
-      </Button>
+      <a href={adminUrl(row.id, "draft_orders")} target="_top" className="ord-link">
+        Review in Shopify
+      </a>
     ) : (
       <>
         <StatusBadge map={PAYMENT} value={row.payment} />
@@ -266,7 +260,6 @@ export default function Orders() {
 
       <div className="ord-page">
         <div className="ord-banners">
-          <ErrorBanner error={checkError} onDismiss={() => setCheckError(null)} />
           <ErrorBanner error={orders.error} title="Couldn't load orders" onRetry={() => orders.refetch()} />
         </div>
         <Card padding="0">
@@ -296,11 +289,11 @@ export default function Orders() {
             emptyState={orders.isLoading ? <div className="ord-empty">Loading orders…</div> : emptyState}
             headings={[{ title: "Order" }, { title: "Date" }, { title: "Customer" }, { title: "Source" }, { title: "Total", alignment: "end" }, { title: "Status" }]}
             pagination={{
-              hasPrevious: cursors.length > 0,
-              hasNext: Boolean(next),
+              hasPrevious: cursors.length > 0 && !orders.isFetching,
+              hasNext: Boolean(next) && !orders.isFetching && !orders.isPreviousData,
               label: `Page ${cursors.length + 1}`,
-              onPrevious: () => setPages({ search: query.search, cursors: cursors.slice(0, -1) }),
-              onNext: () => setPages({ search: query.search, cursors: [...cursors, next] }),
+              onPrevious: () => setPages({ filterKey, cursors: cursors.slice(0, -1) }),
+              onNext: () => setPages({ filterKey, cursors: [...cursors, next] }),
             }}
           >
             {rowMarkup}

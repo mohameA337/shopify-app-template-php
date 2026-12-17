@@ -148,18 +148,19 @@ test("list filters from the URL are sanitised", () => {
 
 test("list filters become a Shopify search that typed text can't escape", () => {
   const base = { view: "all", q: "", source: "", payment: "", fulfillment: "", from: "", until: "" };
-  assert.deepEqual(listSearch(base, { appTag: "app" }), { search: "tag:'app'", drafts: false });
+  assert.deepEqual(listSearch(base, { appTag: "app" }), { search: "(tag:'app' OR metafields.$app.source:*)", drafts: false });
   const { search } = listSearch(
     { ...base, q: "Mona OR status:'x' (-NOT)", source: "In person", payment: "PARTIALLY_PAID", fulfillment: "UNFULFILLED", from: "2026-12-16", until: "2026-12-16" },
     { appTag: "app", timeZone: "Africa/Cairo" },
   );
   assert.equal(
     search,
-    "tag:'app' mona or status x not tag:'source:In person' financial_status:partially_paid fulfillment_status:unfulfilled " +
+    "(tag:'app' OR metafields.$app.source:*) mona or status x not (tag:'source:In person' OR metafields.$app.source:\"In person\") " +
+      "financial_status:partially_paid fulfillment_status:unfulfilled " +
       "created_at:>='2026-12-16T00:00:00+02:00' created_at:<'2026-12-17T00:00:00+02:00'",
   );
-  assert.equal(listSearch({ ...base, view: "unpaid", payment: "PAID" }, { appTag: "app" }).search, "tag:'app' financial_status:pending -status:cancelled", "the tab wins");
-  assert.deepEqual(listSearch({ ...base, view: "review" }, { appTag: "app" }), { search: "tag:'app' status:open", drafts: true });
+  assert.equal(listSearch({ ...base, view: "unpaid", payment: "PAID" }, { appTag: "app" }).search, "(tag:'app' OR metafields.$app.source:*) financial_status:pending -status:cancelled", "the tab wins");
+  assert.deepEqual(listSearch({ ...base, view: "review", source: "Phone" }, { appTag: "app" }), { search: "tag:'app' status:open tag:'source:Phone'", drafts: true }, "drafts are found by tags");
   assert.ok(dateRangeError({ from: "2026-12-10", until: "2026-12-01" }));
-  assert.equal(listSearch({ ...base, from: "2026-12-10", until: "2026-12-01" }, { appTag: "app" }).search, "tag:'app'", "invalid ranges are ignored");
+  assert.equal(listSearch({ ...base, from: "2026-12-10", until: "2026-12-01" }, { appTag: "app" }).search, "(tag:'app' OR metafields.$app.source:*)", "invalid ranges are ignored");
 });
