@@ -6,10 +6,15 @@
 //     shippingRate: { handle, title, price } | null }
 
 import { adminGraphql, ShopifyError } from "./shopify.js";
+import { listSearch, westernDigits } from "./logic.js";
 
 export const APP_TAG = "laravel-template-dev";
 
 const money = (bag) => (bag?.shopMoney ?? bag)?.amount ?? "0";
+
+const SOURCE_TAG = /^source:(.+)$/;
+const SUBMISSION_TAG = /^submission-(.+)$/;
+const tagValue = (tags, pattern) => tags.map((t) => t.match(pattern)?.[1]).find(Boolean) ?? null;
 
 // --- Store settings ----------------------------------------------------------
 
@@ -59,11 +64,11 @@ function shippingAddress(address) {
 // The part of a Shopify draft order that decides the price.
 function pricingInput(order) {
   const input = {
-    lineItems: order.items.map(({ id, quantity }) => ({ variantId: id, quantity: Number(quantity) })),
+    lineItems: order.items.map(({ id, quantity }) => ({ variantId: id, quantity: Number(westernDigits(quantity)) })),
     acceptAutomaticDiscounts: true,
     discountCodes: order.discountCode ? [order.discountCode] : [],
   };
-  const custom = Number(order.customDiscount.value);
+  const custom = Number(westernDigits(order.customDiscount.value));
   if (custom > 0) {
     input.appliedDiscount = {
       title: "Custom discount",
@@ -104,9 +109,13 @@ const CALCULATE = `mutation ($input: DraftOrderInput!) {
       totalPriceSet { shopMoney { amount } }
       warnings { field message }
     }
-    userErrors { message }
+    userErrors { field message }
   }
 }`;
+
+// Shopify answered a create/complete request with a clear "no" (userErrors), so
+// no order was made. Any other failure during creation means "unknown".
+export class OrderRefused extends Error {}
 
 // A problem with what was entered, tied to a form field.
 export class OrderProblem extends Error {
@@ -119,7 +128,11 @@ export class OrderProblem extends Error {
 // Shopify prices the order exactly as it will be charged. Nothing is saved.
 export async function priceOrder(order) {
   const { draftOrderCalculate: result } = await adminGraphql(CALCULATE, { input: pricingInput(order) });
-  if (result.userErrors.length) throw new OrderProblem("items", result.userErrors.map((e) => e.message).join(" "));
+  if (result.userErrors.length) {
+    const message = result.userErrors.map((e) => e.message).join(" ");
+    const aboutProducts = result.userErrors.some((e) => String(e.field ?? "").includes("lineItems"));
+    throw aboutProducts ? new OrderProblem("items", message) : new ShopifyError(message);
+  }
   const calc = result.calculatedDraftOrder;
 
   for (const line of calc.lineItems) {
@@ -130,6 +143,11 @@ export async function priceOrder(order) {
     if (variant.inventoryItem.tracked && variant.inventoryPolicy === "DENY" && variant.inventoryQuantity < line.quantity) {
       throw new OrderProblem("items", `${line.name} has only ${Math.max(variant.inventoryQuantity, 0)} in stock.`);
     }
+  }
+
+  const subtotal = Number(money(calc.totalLineItemsPriceSet));
+  if (order.customDiscount.type === "fixed" && Number(westernDigits(order.customDiscount.value)) > subtotal) {
+    throw new OrderProblem("customDiscount", "The discount can't be more than the products' total.");
   }
 
   // Shopify silently skips codes it won't apply. Say why instead.
@@ -175,6 +193,9 @@ const ORDER_FIELDS = "id name";
 const FIND_DRAFT = `query ($query: String!) {
   draftOrders(first: 2, query: $query) { nodes { id tags order { ${ORDER_FIELDS} } } }
 }`;
+const DRAFT_BY_ID = `query ($id: ID!) {
+  draftOrder(id: $id) { id tags order { ${ORDER_FIELDS} } }
+}`;
 const CREATE_DRAFT = `mutation ($input: DraftOrderInput!) {
   draftOrderCreate(input: $input) { draftOrder { id } userErrors { message } }
 }`;
@@ -187,47 +208,115 @@ const DELETE_DRAFT = `mutation ($id: ID!) {
 
 const submissionTag = (id) => `submission-${id}`;
 
-async function findDraft(submissionId) {
+// The hidden app field that holds an order's source. Created once per store,
+// with filtering on so the Orders page can search by it.
+const SOURCE_FIELD = { ownerType: "ORDER", namespace: "$app", key: "source" };
+const FIND_FIELD = `query ($id: MetafieldDefinitionIdentifierInput!) {
+  metafieldDefinition(identifier: $id) { id capabilities { adminFilterable { enabled } } }
+}`;
+const CREATE_FIELD = `mutation ($definition: MetafieldDefinitionInput!) {
+  metafieldDefinitionCreate(definition: $definition) { createdDefinition { id } userErrors { message } }
+}`;
+
+// Resolves to true only when the field exists with filtering on (so orders can
+// be found by it). A definite "no" is remembered for this visit; a network
+// failure is tried again next time.
+let sourceField;
+function ensureSourceField() {
+  sourceField ??= adminGraphql(FIND_FIELD, { id: SOURCE_FIELD })
+    .then(async ({ metafieldDefinition: found }) => {
+      if (found) return found.capabilities.adminFilterable.enabled;
+      const { metafieldDefinitionCreate: result } = await adminGraphql(CREATE_FIELD, {
+        definition: { ...SOURCE_FIELD, name: "Order source", type: "single_line_text_field", capabilities: { adminFilterable: { enabled: true } } },
+      });
+      return Boolean(result.createdDefinition);
+    })
+    .catch(() => {
+      sourceField = null;
+      return false;
+    });
+  return sourceField;
+}
+
+// The draft keeps the app's tags (duplicate protection and "Needs review" look
+// drafts up by them), but the order should look like any other order. So once
+// it exists, its copied tags are removed and its source is saved in the hidden
+// app field. Best effort: the order already exists.
+const SAVE_SOURCE = `mutation ($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) { metafields { id } userErrors { message } }
+}`;
+const REMOVE_TAGS = `mutation ($id: ID!, $tags: [String!]!) {
+  tagsRemove(id: $id, tags: $tags) { userErrors { message } }
+}`;
+
+// The tags are only removed once the source is safely in the hidden field, so
+// an order can never lose both (it would vanish from the Orders page).
+async function tidyOrder(order, draftTags) {
+  try {
+    const source = tagValue(draftTags, SOURCE_TAG);
+    if (!source || !(await ensureSourceField())) return order;
+    const { metafieldsSet } = await adminGraphql(SAVE_SOURCE, {
+      metafields: [{ ownerId: order.id, namespace: "$app", key: "source", type: "single_line_text_field", value: source }],
+    });
+    if (metafieldsSet.userErrors.length) return order;
+    await adminGraphql(REMOVE_TAGS, { id: order.id, tags: draftTags });
+  } catch {
+    // Best effort: the order exists either way; its tags just stay.
+  }
+  return order;
+}
+
+// The draft made for a submission. By id when we know it (always up to date);
+// otherwise by its tag, through Shopify's search (which can lag a little).
+async function findDraft({ submissionId, draftId }) {
+  if (draftId) return (await adminGraphql(DRAFT_BY_ID, { id: draftId })).draftOrder;
   const tag = submissionTag(submissionId);
   const { draftOrders } = await adminGraphql(FIND_DRAFT, { query: `tag:'${tag}'` });
   return draftOrders.nodes.find((draft) => draft.tags.includes(tag)) ?? null;
 }
 
-// Turns a draft into a real order. If Shopify refuses (e.g. out of stock),
-// the draft is deleted so it can't be completed later with an old cart.
+// Turns a draft into a real order. If Shopify refuses (e.g. out of stock), the
+// draft is deleted so it can't be completed later with an old cart — unless it
+// was completed meanwhile (another tab), in which case that order is returned.
 async function completeDraft(draftId) {
   const { draftOrderComplete: result } = await adminGraphql(COMPLETE_DRAFT, { id: draftId });
   if (result.draftOrder?.order) return result.draftOrder.order;
+  const { draftOrder } = await adminGraphql(DRAFT_BY_ID, { id: draftId });
+  if (draftOrder?.order) return draftOrder.order;
   await adminGraphql(DELETE_DRAFT, { id: draftId }).catch(() => {});
-  throw new ShopifyError(result.userErrors.map((e) => e.message).join(" ") || "Shopify didn't create the order.");
+  throw new OrderRefused(result.userErrors.map((e) => e.message).join(" ") || "Shopify didn't create the order.");
 }
 
-const finishDraft = (draft) => draft.order ?? completeDraft(draft.id);
+async function finishDraft(draft) {
+  const order = draft.order ?? (await completeDraft(draft.id));
+  return tidyOrder(order, draft.tags);
+}
 
-// Returns { id, name } of the order. Throws ShopifyError when Shopify refused
-// (safe to fix and submit again) and ShopifyUnreachable when it's unknown
-// whether the order exists (use checkSubmission before trying again).
-export async function createOrder(order, submissionId, codTermsId) {
-  const existing = await findDraft(submissionId);
+// Returns { id, name } of the order. Throws OrderRefused when Shopify refused
+// (nothing was created: fix it and submit again). Any other error means it's
+// unknown whether the order exists: use checkSubmission before trying again.
+// `onDraftCreated(id)` lets the page remember the draft's id straight away.
+export async function createOrder(order, { submissionId, draftId, codTermsId, onDraftCreated }) {
+  const existing = await findDraft({ submissionId, draftId });
   if (existing) return finishDraft(existing);
 
   const input = {
     ...pricingInput(order),
     phone: order.address.phone,
     paymentTerms: { paymentTermsTemplateId: codTermsId },
-    tags: [APP_TAG, order.source, `source:${order.source}`, "payment:cod", submissionTag(submissionId)],
-    customAttributes: [{ key: "Payment method", value: "Cash on delivery" }],
+    tags: [APP_TAG, `source:${order.source}`, submissionTag(submissionId)],
     ...(order.note ? { note: order.note } : {}),
   };
   const { draftOrderCreate: created } = await adminGraphql(CREATE_DRAFT, { input });
-  if (!created.draftOrder) throw new ShopifyError(created.userErrors.map((e) => e.message).join(" "));
-  return completeDraft(created.draftOrder.id);
+  if (!created.draftOrder) throw new OrderRefused(created.userErrors.map((e) => e.message).join(" "));
+  onDraftCreated?.(created.draftOrder.id);
+  return finishDraft({ id: created.draftOrder.id, tags: input.tags, order: null });
 }
 
 // After an interrupted submission: the order if Shopify has it, otherwise null
 // (nothing was created, so it's safe to submit again).
-export async function checkSubmission(submissionId) {
-  const draft = await findDraft(submissionId);
+export async function checkSubmission({ submissionId, draftId }) {
+  const draft = await findDraft({ submissionId, draftId });
   return draft ? finishDraft(draft) : null;
 }
 
@@ -238,11 +327,23 @@ const ORDERS = `query ($query: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id name createdAt cancelledAt tags
+      source: metafield(namespace: "$app", key: "source") { value }
       displayFinancialStatus displayFulfillmentStatus
       customer { displayName }
       shippingAddress { name validationResultSummary }
       currentTotalPriceSet { shopMoney { amount currencyCode } }
     }
+  }
+}`;
+
+const ORDER = `query ($id: ID!) {
+  order(id: $id) {
+    id name createdAt cancelledAt tags
+    source: metafield(namespace: "$app", key: "source") { value }
+    displayFinancialStatus displayFulfillmentStatus
+    customer { displayName }
+    shippingAddress { name validationResultSummary }
+    currentTotalPriceSet { shopMoney { amount currencyCode } }
   }
 }`;
 
@@ -258,10 +359,6 @@ const UNFINISHED_DRAFTS = `query ($query: String!, $after: String) {
   }
 }`;
 
-const SOURCE_TAG = /^source:(.+)$/;
-const SUBMISSION_TAG = /^submission-(.+)$/;
-const tagValue = (tags, pattern) => tags.map((t) => t.match(pattern)?.[1]).find(Boolean) ?? null;
-
 function toRow(node, isDraft) {
   return {
     id: node.id,
@@ -270,7 +367,7 @@ function toRow(node, isDraft) {
     isDraft,
     date: node.createdAt,
     customer: node.customer?.displayName ?? node.shippingAddress?.name ?? null,
-    source: tagValue(node.tags, SOURCE_TAG),
+    source: node.source?.value ?? tagValue(node.tags, SOURCE_TAG),
     money: (node.currentTotalPriceSet ?? node.totalPriceSet).shopMoney,
     payment: node.displayFinancialStatus ?? null,
     fulfillment: node.displayFulfillmentStatus ?? null,
@@ -279,13 +376,22 @@ function toRow(node, isDraft) {
   };
 }
 
-// `search` is a Shopify search string built by listSearch() in logic.js.
-// The "review" view lists drafts this app started but never finished.
-export async function listOrders({ search, drafts, after }) {
+// `state` is the list's filters (see readListState in logic.js). The "review"
+// view lists drafts this app started but never finished.
+export async function listOrders({ state, timeZone, after }) {
+  await ensureSourceField();
+  const { search, drafts } = listSearch(state, { appTag: APP_TAG, timeZone });
   const data = await adminGraphql(drafts ? UNFINISHED_DRAFTS : ORDERS, { query: search, after: after ?? null });
   const page = drafts ? data.draftOrders : data.orders;
   return {
     rows: page.nodes.map((node) => toRow(node, drafts)),
     next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null,
   };
+}
+
+// One order as a list row: shows a just-created order before Shopify's search
+// has indexed it (that can take up to a minute).
+export async function getOrder(id) {
+  const { order } = await adminGraphql(ORDER, { id });
+  return order ? toRow(order, false) : null;
 }

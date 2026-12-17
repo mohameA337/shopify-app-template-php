@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { BlockStack, Button, ButtonGroup, Card, ChoiceList, Divider, Icon, InlineError, InlineStack, Tag, Text, TextField } from "@shopify/polaris";
 import { CashDollarIcon } from "@shopify/polaris-icons";
-import { SOURCES, formatMoney } from "../logic";
+import { SOURCES, formatMoney, westernDigits } from "../logic";
+import { ErrorBanner } from "../shared";
 
 // Subtotal, every discount Shopify applied, shipping, tax and total.
 export function Totals({ quote, updating, shippingPending }) {
@@ -72,7 +73,7 @@ function CustomDiscount({ value, onChange, currency, error, disabled }) {
       autoComplete="off"
       placeholder="0"
       value={value.value}
-      onChange={(amount) => onChange({ ...value, value: amount })}
+      onChange={(amount) => onChange({ ...value, value: westernDigits(amount) })}
       error={error}
       disabled={disabled}
       connectedRight={
@@ -114,7 +115,7 @@ function ShippingRates({ rates, selected, onSelect, currency, error, disabled })
   );
 }
 
-export function SummaryCard({ form, quote, pricing, errors, disabled, onReview, reviewDisabled, reviewLoading, onDiscard }) {
+export function SummaryCard({ form, quote, pricing, pricingError, onRetryPricing, errors, disabled, onReview, reviewDisabled, reviewLoading, onDiscard }) {
   const currency = quote?.currency;
   return (
     <Card>
@@ -161,7 +162,9 @@ export function SummaryCard({ form, quote, pricing, errors, disabled, onReview, 
         </div>
 
         <Divider />
-        {quote ? (
+        {pricingError ? (
+          <ErrorBanner error={pricingError} title="Couldn't get the price from Shopify" onRetry={onRetryPricing} />
+        ) : quote ? (
           <Totals quote={quote} updating={pricing} shippingPending={!form.shippingRate} />
         ) : (
           <Text as="p" tone="subdued">

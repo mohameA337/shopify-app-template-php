@@ -2,7 +2,7 @@
 // replacing the browser's fetch.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { checkSubmission, createOrder, listOrders, OrderProblem, priceOrder } from "../components/orders/api.js";
+import { checkSubmission, createOrder, listOrders, OrderProblem, OrderRefused, priceOrder } from "../components/orders/api.js";
 import { ShopifyError, ShopifyUnreachable } from "../components/orders/shopify.js";
 
 let sent; // every GraphQL request: { query, variables }
@@ -13,7 +13,12 @@ beforeEach(() => {
   answers = [];
   globalThis.fetch = async (url, init) => {
     assert.equal(url, "shopify:admin/api/graphql.json");
-    sent.push(JSON.parse(init.body));
+    const request = JSON.parse(init.body);
+    // The hidden "source" field already exists in this fake store.
+    if (request.query.includes("metafieldDefinition(")) {
+      return new Response(JSON.stringify({ data: { metafieldDefinition: { id: "def-1", capabilities: { adminFilterable: { enabled: true } } } } }));
+    }
+    sent.push(request);
     const next = answers.shift();
     if (next instanceof Error) throw next;
     return new Response(JSON.stringify(next), { status: next.status ?? 200 });
@@ -91,44 +96,96 @@ test("priceOrder explains a refused code and out-of-stock products", async () =>
 
 const draftOrder = (id, order = null) => ({ id, tags: [`submission-abc`], order });
 
-test("createOrder makes an unpaid, tagged draft and completes it", async () => {
+// The two tidy-up answers: source saved, then tags removed.
+const tidied = () => {
+  reply({ metafieldsSet: { metafields: [{ id: "m1" }], userErrors: [] } });
+  reply({ tagsRemove: { userErrors: [] } });
+};
+
+test("createOrder makes an unpaid draft, completes it, and leaves the order without the app's tags", async () => {
   reply({ draftOrders: { nodes: [] } });
   reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
   reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001" } }, userErrors: [] } });
+  tidied();
 
-  const created = await createOrder({ ...order, address: { ...order.address, phone: "+201000000000" }, source: "Phone", note: "" }, "abc", "TERMS-7");
+  const drafts = [];
+  const created = await createOrder(
+    { ...order, address: { ...order.address, phone: "+201000000000" }, source: "Phone", note: "" },
+    { submissionId: "abc", codTermsId: "TERMS-7", onDraftCreated: (id) => drafts.push(id) },
+  );
+  assert.deepEqual(drafts, ["D1"], "the page is told the draft's id straight away");
   assert.deepEqual(created, { id: "O1", name: "#1001" });
   const input = sent[1].variables.input;
   assert.deepEqual(input.paymentTerms, { paymentTermsTemplateId: "TERMS-7" });
-  assert.ok(input.tags.includes("submission-abc") && input.tags.includes("source:Phone"));
+  assert.deepEqual(input.tags, ["laravel-template-dev", "source:Phone", "submission-abc"]);
+  assert.equal(input.customAttributes, undefined, "no extra lines in the order details");
+
+  assert.deepEqual(sent[3].variables.metafields, [{ ownerId: "O1", namespace: "$app", key: "source", type: "single_line_text_field", value: "Phone" }]);
+  assert.deepEqual(sent[4].variables, { id: "O1", tags: input.tags }, "then the copied tags are removed from the order");
 });
 
 test("retrying a submission reuses its draft instead of creating another", async () => {
   reply({ draftOrders: { nodes: [draftOrder("D1", { id: "O1", name: "#1001" })] } });
-  assert.deepEqual(await createOrder(order, "abc", "T"), { id: "O1", name: "#1001" });
-  assert.equal(sent.length, 1, "only looked it up");
+  tidied();
+  assert.deepEqual(await createOrder(order, { submissionId: "abc", codTermsId: "T" }), { id: "O1", name: "#1001" });
+  assert.equal(sent.filter((r) => /draftOrderCreate/.test(r.query)).length, 0, "nothing new was created");
 });
 
 test("a refused completion deletes the draft and reports why", async () => {
   reply({ draftOrders: { nodes: [] } });
   reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
   reply({ draftOrderComplete: { draftOrder: null, userErrors: [{ message: "Snowboard is out of stock." }] } });
+  reply({ draftOrder: { id: "D1", tags: [], order: null } });
   reply({ draftOrderDelete: { deletedId: "D1" } });
-  await assert.rejects(createOrder(order, "abc", "T"), (e) => e instanceof ShopifyError && e.message === "Snowboard is out of stock.");
-  assert.match(sent[3].query, /draftOrderDelete/);
+  await assert.rejects(createOrder(order, { submissionId: "abc", codTermsId: "T" }), (e) => e instanceof OrderRefused && e.message === "Snowboard is out of stock.");
+  assert.match(sent[4].query, /draftOrderDelete/);
+});
+
+test("a draft completed meanwhile (another tab) is returned, not deleted", async () => {
+  reply({ draftOrder: { id: "D1", tags: ["submission-abc"], order: null } }); // open when we look
+  reply({ draftOrderComplete: { draftOrder: null, userErrors: [{ message: "This draft order has already been completed." }] } });
+  reply({ draftOrder: { id: "D1", tags: ["submission-abc"], order: { id: "O1", name: "#1001" } } }); // the other tab won
+  tidied();
+  assert.deepEqual(await checkSubmission({ submissionId: "abc", draftId: "D1" }), { id: "O1", name: "#1001" });
+  assert.equal(sent.some((r) => /draftOrderDelete/.test(r.query)), false);
+});
+
+
+
+test("Shopify being busy while completing is not a refusal, so the submission keeps its id", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  answers.push({ status: 429 });
+  await assert.rejects(createOrder(order, { submissionId: "abc", codTermsId: "T" }), (e) => !(e instanceof OrderRefused) && /busy/.test(e.message));
+  assert.equal(sent.some((r) => /draftOrderDelete/.test(r.query)), false, "the draft is kept for Check status");
+});
+
+test("a known draft id is looked up directly instead of through search", async () => {
+  reply({ draftOrder: { id: "D1", tags: ["submission-abc"], order: { id: "O1", name: "#1001" } } });
+  tidied();
+  assert.deepEqual(await checkSubmission({ submissionId: "abc", draftId: "D1" }), { id: "O1", name: "#1001" });
+  assert.match(sent[0].query, /draftOrder\(id:/);
+});
+
+test("Arabic digits become numbers for Shopify", async () => {
+  reply(calculated());
+  await priceOrder({ ...order, items: [{ id: order.items[0].id, quantity: "٢" }], customDiscount: { type: "fixed", value: "٥٠" } });
+  assert.equal(sent[0].variables.input.lineItems[0].quantity, 2);
+  assert.equal(sent[0].variables.input.appliedDiscount.value, 50);
 });
 
 test("a lost connection is reported as unknown, and checkSubmission resolves it", async () => {
   reply({ draftOrders: { nodes: [] } });
   answers.push(new TypeError("Failed to fetch"));
-  await assert.rejects(createOrder(order, "abc", "T"), ShopifyUnreachable);
+  await assert.rejects(createOrder(order, { submissionId: "abc", codTermsId: "T" }), ShopifyUnreachable);
 
   reply({ draftOrders: { nodes: [] } });
-  assert.equal(await checkSubmission("abc"), null, "nothing was created");
+  assert.equal(await checkSubmission({ submissionId: "abc" }), null, "nothing was created");
 
   reply({ draftOrders: { nodes: [draftOrder("D1")] } });
   reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001" } }, userErrors: [] } });
-  assert.deepEqual(await checkSubmission("abc"), { id: "O1", name: "#1001" }, "the draft Shopify kept is finished");
+  tidied();
+  assert.deepEqual(await checkSubmission({ submissionId: "abc" }), { id: "O1", name: "#1001" }, "the draft Shopify kept is finished");
 });
 
 test("Shopify errors become readable messages", async () => {
@@ -140,7 +197,7 @@ test("Shopify errors become readable messages", async () => {
   await assert.rejects(priceOrder(order), /doesn't have permission/);
 });
 
-test("listOrders maps Shopify orders to rows", async () => {
+test("listOrders searches this app's orders and maps them to rows", async () => {
   reply({
     orders: {
       pageInfo: { hasNextPage: true, endCursor: "c2" },
@@ -150,7 +207,8 @@ test("listOrders maps Shopify orders to rows", async () => {
           name: "#1001",
           createdAt: "2026-12-17T09:00:00Z",
           cancelledAt: null,
-          tags: ["laravel-template-dev", "source:WhatsApp", "submission-abc"],
+          tags: [],
+          source: { value: "WhatsApp" },
           displayFinancialStatus: "PENDING",
           displayFulfillmentStatus: "UNFULFILLED",
           customer: null,
@@ -160,11 +218,34 @@ test("listOrders maps Shopify orders to rows", async () => {
       ],
     },
   });
-  const { rows, next } = await listOrders({ search: "tag:'laravel-template-dev'", drafts: false, after: "c1" });
+  const state = { view: "all", q: "", source: "", payment: "", fulfillment: "", from: "", until: "" };
+  const { rows, next } = await listOrders({ state, after: "c1" });
   assert.equal(next, "c2");
-  assert.deepEqual(sent[0].variables, { query: "tag:'laravel-template-dev'", after: "c1" });
-  assert.equal(rows[0].source, "WhatsApp");
-  assert.equal(rows[0].submissionId, "abc");
+  assert.equal(sent[0].variables.after, "c1");
+  assert.equal(sent[0].variables.query, "(tag:'laravel-template-dev' OR metafields.$app.source:*)");
+  assert.equal(rows[0].source, "WhatsApp", "read from the hidden field");
   assert.equal(rows[0].customer, "Mona Adel");
   assert.equal(rows[0].addressCheck, "WARNING");
+});
+
+test("a fixed discount larger than the products' total is refused", async () => {
+  reply(calculated());
+  await assert.rejects(priceOrder({ ...order, customDiscount: { type: "fixed", value: "1500" } }), (e) => e instanceof OrderProblem && e.field === "customDiscount");
+});
+
+test("Shopify refusing something other than the products is a general error", async () => {
+  reply({ draftOrderCalculate: { calculatedDraftOrder: null, userErrors: [{ field: ["shippingAddress", "phone"], message: "Phone is invalid" }] } });
+  await assert.rejects(priceOrder(order), (e) => e instanceof ShopifyError && !(e instanceof OrderProblem) && e.message === "Phone is invalid");
+  reply({ draftOrderCalculate: { calculatedDraftOrder: null, userErrors: [{ field: ["lineItems", "0"], message: "Variant is unavailable" }] } });
+  await assert.rejects(priceOrder(order), (e) => e instanceof OrderProblem && e.field === "items");
+});
+
+test("the order keeps its tags if the source can't be saved, so it never disappears from the list", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001" } }, userErrors: [] } });
+  reply({ metafieldsSet: { metafields: [], userErrors: [{ message: "Access denied" }] } });
+  const created = await createOrder({ ...order, address: { ...order.address, phone: "+201000000000" }, source: "Phone", note: "" }, { submissionId: "abc", codTermsId: "T" });
+  assert.deepEqual(created, { id: "O1", name: "#1001" }, "the order is still created");
+  assert.equal(sent.some((r) => /tagsRemove/.test(r.query)), false, "tags were not removed");
 });
