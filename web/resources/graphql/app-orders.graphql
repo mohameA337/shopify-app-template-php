@@ -1,0 +1,12 @@
+query AppOrders($query: String!, $after: String) {
+  orders(first: 25, after: $after, query: $query, sortKey: CREATED_AT, reverse: true) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id name createdAt cancelledAt tags
+      displayFinancialStatus displayFulfillmentStatus
+      customer { displayName }
+      shippingAddress { name }
+      currentTotalPriceSet { shopMoney { amount currencyCode } }
+    }
+  }
+}
