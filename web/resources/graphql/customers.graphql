@@ -1,0 +1,10 @@
+query OrderCustomers($query: String!) {
+  customers(first: 8, query: $query) {
+    nodes {
+      id displayName
+      defaultEmailAddress { emailAddress }
+      defaultPhoneNumber { phoneNumber }
+      defaultAddress { firstName lastName address1 address2 city province zip countryCodeV2 phone }
+    }
+  }
+}

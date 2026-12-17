@@ -1,7 +1,20 @@
-# This file stores configurations for your Shopify app.
+client_id = "d1b36f2442b774248d577f1c16bd6d38"
+application_url = "https://example.com"
+embedded = true
+name = "Laravel Template Dev"
 
-client_id = ""
+[build]
+automatically_update_urls_on_dev = true
 
 [access_scopes]
-# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products"
+scopes = "write_products,read_inventory,read_customers,write_orders,write_draft_orders,write_payment_terms"
+optional_scopes = []
+use_legacy_install_flow = true
+
+[webhooks]
+api_version = "2026-10"
+
+[auth]
+redirect_urls = [
+  "https://example.com/api/auth/callback"
+]

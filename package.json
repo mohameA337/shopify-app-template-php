@@ -6,6 +6,7 @@
     "shopify": "shopify",
     "build": "shopify app build",
     "dev": "shopify app dev",
+    "dev:local": "shopify app dev --use-localhost",
     "push": "shopify app push",
     "generate": "shopify app generate",
     "deploy": "shopify app deploy",

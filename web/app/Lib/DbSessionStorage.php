@@ -16,6 +16,15 @@ class DbSessionStorage implements SessionStorage
     {
         $dbSession = \App\Models\Session::where('session_id', $sessionId)->first();
 
+        if ($dbSession && !$dbSession->is_online && $dbSession->access_token
+            && (!$dbSession->expires_at || $dbSession->expires_at <= now()->addMinute()->toDateTimeString())) {
+            if ($dbSession->refresh_expires_at && $dbSession->refresh_expires_at <= now()->toDateTimeString()) {
+                return null;
+            }
+            OfflineToken::renew($dbSession);
+            $dbSession->saveOrFail();
+        }
+
         if ($dbSession) {
             $session = new Session(
                 $dbSession->session_id,
@@ -63,6 +72,12 @@ class DbSessionStorage implements SessionStorage
         $dbSession->access_token = $session->getAccessToken();
         $dbSession->expires_at = $session->getExpires();
         $dbSession->scope = $session->getScope();
+        if (!$session->isOnline() && $session->getAccessToken() && !$session->getExpires()) {
+            $dbSession->refresh_token = null;
+            OfflineToken::renew($dbSession);
+            $session->setAccessToken($dbSession->access_token);
+            $session->setExpires($dbSession->expires_at);
+        }
         if (!empty($session->getOnlineAccessInfo())) {
             $dbSession->user_id = $session->getOnlineAccessInfo()->getId();
             $dbSession->user_first_name = $session->getOnlineAccessInfo()->getFirstName();
