@@ -1,15 +1,18 @@
+// Orders page: this app's orders, read live from Shopify.
+// See docs/orders.md for the full flow and every request.
+
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "react-query";
 import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import {
   Badge,
-  Banner,
   Button,
   Card,
   ChoiceList,
   EmptyState,
   IndexFilters,
+  IndexFiltersMode,
   IndexTable,
   InlineError,
   Page,
@@ -17,13 +20,14 @@ import {
   TextField,
   useBreakpoints,
   useSetIndexFiltersMode,
-  IndexFiltersMode,
 } from "@shopify/polaris";
+import { APP_TAG, checkSubmission, listOrders } from "../../components/orders/api";
 import {
+  ADDRESS_CHECK,
+  FILTER_KEYS,
   FULFILLMENT,
-  FULFILLMENT_FILTERS,
-  LIST_FILTER_KEYS,
   PAYMENT,
+  SEARCHABLE_FULFILLMENT,
   SOURCES,
   VIEWS,
   dateRangeError,
@@ -31,369 +35,226 @@ import {
   formatFullDate,
   formatMoney,
   formatOrderDate,
-  hasPanelFilters,
-  listRequest,
+  hasFilters,
+  listSearch,
   localDate,
   readListState,
 } from "../../components/orders/logic";
-import {
-  ErrorBanner,
-  StatusBadge,
-  adminOrderUrl,
-  staffTimeZone,
-  useDebounced,
-  useOrderApi,
-} from "../../components/orders/shared";
+import { adminUrl, ErrorBanner, StatusBadge, staffTimeZone, useDebounced } from "../../components/orders/shared";
 
 const EMPTY_IMAGE = "https://cdn.shopify.com/s/files/1/0262/4071/2726/files/emptystate-files.png";
 
-function datePresets(timeZone) {
-  const today = localDate(0, { timeZone });
-  return [
-    { value: "today", label: "Today", from: today, until: today },
-    { value: "7", label: "Last 7 days", from: localDate(-6, { timeZone }), until: today },
-    { value: "30", label: "Last 30 days", from: localDate(-29, { timeZone }), until: today },
-  ];
-}
-
-function dateLabel({ from, until }, presets) {
-  const preset = presets.find((p) => p.from === from && p.until === until);
-  if (preset) return `Created: ${preset.label.toLowerCase()}`;
-  if (dateRangeError({ from, until })) return "Created: invalid range";
-  if (from && until) return from === until ? `Created on ${formatDay(from)}` : `Created ${formatDay(from)} – ${formatDay(until)}`;
-  if (from) return `Created on or after ${formatDay(from)}`;
-  return `Created on or before ${formatDay(until)}`;
-}
-
 function DateFilter({ from, until, presets, onChange }) {
-  const preset = presets.find((p) => p.from === from && p.until === until)?.value;
+  const preset = presets.find((p) => p.from === from && p.until === until);
   const [custom, setCustom] = useState(!preset && Boolean(from || until));
-  const selected = custom ? "custom" : preset || "";
-  const error = dateRangeError({ from, until });
   return (
-    <div className="ord-date-filter">
+    <div className="ord-filter">
       <ChoiceList
         title="Date created"
         titleHidden
-        choices={[...presets.map(({ value, label }) => ({ value, label })), { value: "custom", label: "Custom range" }]}
-        selected={selected ? [selected] : []}
+        choices={[...presets.map(({ label }) => ({ label, value: label })), { label: "Custom range", value: "custom" }]}
+        selected={custom ? ["custom"] : preset ? [preset.label] : []}
         onChange={([value]) => {
-          if (value === "custom") {
-            setCustom(true);
-            return;
-          }
-          setCustom(false);
-          const next = presets.find((p) => p.value === value);
-          onChange({ from: next.from, until: next.until });
+          setCustom(value === "custom");
+          const chosen = presets.find((p) => p.label === value);
+          if (chosen) onChange({ from: chosen.from, until: chosen.until });
         }}
       />
       {custom && (
-        <div className="ord-date-filter__range">
-          <TextField
-            label="From"
-            type="date"
-            autoComplete="off"
-            value={from}
-            max={until || undefined}
-            onChange={(value) => onChange({ from: value, until })}
-          />
-          <TextField
-            label="To"
-            type="date"
-            autoComplete="off"
-            value={until}
-            min={from || undefined}
-            onChange={(value) => onChange({ from, until: value })}
-          />
-          {error && <InlineError message={error} fieldID="ord-date-range" />}
-        </div>
+        <>
+          <TextField label="From" type="date" autoComplete="off" value={from} onChange={(value) => onChange({ from: value, until })} />
+          <TextField label="To" type="date" autoComplete="off" value={until} onChange={(value) => onChange({ from, until: value })} />
+          {dateRangeError({ from, until }) && <InlineError message={dateRangeError({ from, until })} fieldID="date-range" />}
+        </>
       )}
     </div>
   );
 }
 
-function OrderName({ row }) {
-  const url = adminOrderUrl(row.number);
-  if (!row.number) return <Badge tone="warning">Unconfirmed</Badge>;
-  return (
-    <span className="ord-order-name">
-      {url ? (
-        <a href={url} target="_top" className="ord-link ord-strong" data-primary-link onClick={(e) => e.stopPropagation()}>
-          {row.name}
-        </a>
-      ) : (
-        <span className="ord-strong">{row.name}</span>
-      )}
-      {row.cancelled && <Badge>Cancelled</Badge>}
-    </span>
-  );
+function choiceFilter(key, label, choices, value, update, disabled = false) {
+  return {
+    key,
+    label,
+    shortcut: true,
+    disabled,
+    filter: <ChoiceList title={label} titleHidden choices={choices} selected={value ? [value] : []} onChange={([v]) => update({ [key]: v })} />,
+  };
 }
 
-function LiveStatus({ row, map, field }) {
-  if (!row.number) return <span className="ord-subdued">Not confirmed</span>;
-  if (!row.available)
-    return (
-      <span className="ord-subdued" title="Shopify didn't return this order. It may have been deleted, or it's older than the app can read.">
-        Unavailable
-      </span>
-    );
-  return <StatusBadge map={map} value={row[field]} />;
+function AddressFlag({ check }) {
+  const flag = ADDRESS_CHECK[check];
+  return flag ? (
+    <span title={flag.tip}>
+      <Badge tone={flag.tone}>{flag.label}</Badge>
+    </span>
+  ) : null;
 }
 
 export default function Orders() {
   const navigate = useNavigate();
-  const api = useOrderApi();
   const shopify = useAppBridge();
   const { smDown } = useBreakpoints();
   const timeZone = useMemo(staffTimeZone, []);
-  const presets = useMemo(() => datePresets(timeZone), [timeZone]);
+  const today = localDate(0, { timeZone });
+  const presets = [
+    { label: "Today", from: today, until: today },
+    { label: "Last 7 days", from: localDate(-6, { timeZone }), until: today },
+    { label: "Last 30 days", from: localDate(-29, { timeZone }), until: today },
+  ];
 
-  // Filters live in the URL so Back, reloads and shared links keep them.
+  // Filters live in the URL, so Back and reloading keep them.
   const [params, setParams] = useSearchParams();
   const state = readListState(params);
-  const [queryInput, setQueryInput] = useState(state.q);
-  const debouncedQuery = useDebounced(queryInput, 350);
-
-  function update(changes) {
+  const update = (changes) => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(changes)) {
-      if (value && !(key === "view" && value === "all")) next.set(key, value);
+      if (value && value !== "all") next.set(key, value);
       else next.delete(key);
     }
     setParams(next, { replace: true });
-  }
+  };
+  const clearFilters = () => {
+    setTyped("");
+    update(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""])));
+  };
 
+  const [typed, setTyped] = useState(state.q);
+  const debounced = useDebounced(typed, 350);
   useEffect(() => {
-    if (debouncedQuery.trim() !== state.q.trim()) update({ q: debouncedQuery.trim() });
-  }, [debouncedQuery]);
+    if (debounced.trim() !== state.q) update({ q: debounced.trim() });
+  }, [debounced]);
 
-  const { mode, setMode } = useSetIndexFiltersMode(
-    hasPanelFilters(state) ? IndexFiltersMode.Filtering : IndexFiltersMode.Default,
-  );
+  const { mode, setMode } = useSetIndexFiltersMode(hasFilters(state) ? IndexFiltersMode.Filtering : IndexFiltersMode.Default);
 
-  // Cursor pagination: a stack of Shopify page cursors, reset whenever filters change.
-  const baseRequest = listRequest(state, { timeZone });
-  const filterKey = JSON.stringify(baseRequest);
-  const [pages, setPages] = useState({ key: filterKey, stack: [] });
-  const stack = pages.key === filterKey ? pages.stack : [];
-  const request = listRequest(state, { timeZone, after: stack.at(-1) });
-
-  const orders = useQuery(["app-orders", request], ({ signal }) => api("orders/search", request, signal), {
+  // Shopify pages with cursors: remember the cursor of every page we've opened.
+  const query = listSearch(state, { appTag: APP_TAG, timeZone });
+  const [pages, setPages] = useState({ search: query.search, cursors: [] });
+  const cursors = pages.search === query.search ? pages.cursors : [];
+  const orders = useQuery(["orders", query.search, cursors.at(-1)], () => listOrders({ ...query, after: cursors.at(-1) }), {
     keepPreviousData: true,
-    refetchOnWindowFocus: true,
-    retry: (count, error) => count < 1 && (!error.status || error.status >= 500),
+    retry: 1,
   });
-  const rows = orders.data?.items || [];
-  const next = orders.data?.next || null;
-  const showingStale = orders.isPreviousData;
+  const rows = orders.data?.rows ?? [];
+  const next = orders.data?.next ?? null;
 
   const [checking, setChecking] = useState(null);
   const [checkError, setCheckError] = useState(null);
-  async function check(row) {
-    setChecking(row.key);
+  async function finishDraft(row) {
+    setChecking(row.id);
     setCheckError(null);
     try {
-      const order = await api(`orders/${row.key}/check`, {});
-      shopify.toast.show(`Order ${order.name} confirmed`);
+      const order = row.submissionId ? await checkSubmission(row.submissionId) : null;
+      if (order) shopify.toast.show(`Order ${order.name} created`);
       await orders.refetch();
-    } catch (e) {
-      setCheckError(e.result?.rejected ? Object.assign(e, { message: "Shopify didn't create this order. You can take it again." }) : e);
-      if (e.result?.rejected) orders.refetch();
+    } catch (error) {
+      setCheckError(error);
     } finally {
       setChecking(null);
     }
   }
 
-  // --- Filters ------------------------------------------------------------
-
-  const view = VIEWS.find((v) => v.id === state.view) || VIEWS[0];
-  const fixed = view.filters;
+  // --- Filters ----------------------------------------------------------------
+  const view = VIEWS.find((v) => v.id === state.view);
+  const isReview = view.id === "review";
   const filters = [
-    {
-      key: "source",
-      label: "Source",
-      shortcut: true,
-      filter: (
-        <ChoiceList
-          title="Source"
-          titleHidden
-          choices={SOURCES.map((value) => ({ label: value, value }))}
-          selected={state.source ? [state.source] : []}
-          onChange={([value]) => update({ source: value })}
-        />
-      ),
-    },
-    {
-      key: "payment",
-      label: "Payment status",
-      shortcut: true,
-      disabled: Boolean(fixed.payment),
-      filter: (
-        <ChoiceList
-          title="Payment status"
-          titleHidden
-          choices={Object.entries(PAYMENT).map(([value, { label }]) => ({ label, value }))}
-          selected={state.payment ? [state.payment] : []}
-          onChange={([value]) => update({ payment: value })}
-        />
-      ),
-    },
-    {
-      key: "fulfillment",
-      label: "Fulfillment status",
-      shortcut: true,
-      disabled: Boolean(fixed.fulfillment),
-      filter: (
-        <ChoiceList
-          title="Fulfillment status"
-          titleHidden
-          choices={FULFILLMENT_FILTERS.map((value) => ({ label: FULFILLMENT[value].label, value }))}
-          selected={state.fulfillment ? [state.fulfillment] : []}
-          onChange={([value]) => update({ fulfillment: value })}
-        />
-      ),
-    },
-    {
-      key: "date",
-      label: "Date created",
-      filter: (
-        <DateFilter from={state.from} until={state.until} presets={presets} onChange={(range) => update(range)} />
-      ),
-    },
+    choiceFilter("source", "Source", SOURCES.map((s) => ({ label: s, value: s })), state.source, update),
+    choiceFilter("payment", "Payment status", Object.entries(PAYMENT).map(([value, p]) => ({ label: p.label, value })), state.payment, update, Boolean(view.filters.payment) || isReview),
+    choiceFilter("fulfillment", "Fulfillment status", SEARCHABLE_FULFILLMENT.map((value) => ({ label: FULFILLMENT[value].label, value })), state.fulfillment, update, Boolean(view.filters.fulfillment) || isReview),
+    { key: "date", label: "Date created", filter: <DateFilter from={state.from} until={state.until} presets={presets} onChange={update} /> },
   ];
+  const applied = [
+    state.source && { key: "source", label: `Source: ${state.source}`, onRemove: () => update({ source: "" }) },
+    state.payment && !view.filters.payment && { key: "payment", label: PAYMENT[state.payment].label, onRemove: () => update({ payment: "" }) },
+    state.fulfillment && !view.filters.fulfillment && { key: "fulfillment", label: FULFILLMENT[state.fulfillment].label, onRemove: () => update({ fulfillment: "" }) },
+    (state.from || state.until) && {
+      key: "date",
+      label: presets.find((p) => p.from === state.from && p.until === state.until)?.label ?? `Created ${[state.from, state.until].filter(Boolean).map(formatDay).join(" – ")}`,
+      onRemove: () => update({ from: "", until: "" }),
+    },
+  ].filter(Boolean);
 
-  const applied = [];
-  if (state.source) applied.push({ key: "source", label: `Source: ${state.source}`, onRemove: () => update({ source: "" }) });
-  if (state.payment && !fixed.payment)
-    applied.push({ key: "payment", label: PAYMENT[state.payment].label, onRemove: () => update({ payment: "" }) });
-  if (state.fulfillment && !fixed.fulfillment)
-    applied.push({
-      key: "fulfillment",
-      label: FULFILLMENT[state.fulfillment].label,
-      onRemove: () => update({ fulfillment: "" }),
-    });
-  if (state.from || state.until)
-    applied.push({ key: "date", label: dateLabel(state, presets), onRemove: () => update({ from: "", until: "" }) });
+  // --- Empty states -------------------------------------------------------------
+  const filtered = Boolean(state.q || applied.length || view.id !== "all" || cursors.length);
+  const emptyState = !filtered ? (
+    <EmptyState heading="Take your first order" image={EMPTY_IMAGE} action={{ content: "Create order", onAction: () => navigate("/orders/create") }}>
+      <p>Orders you take over WhatsApp, the phone or social media show up here with their live payment and fulfillment status.</p>
+    </EmptyState>
+  ) : (
+    <div className="ord-empty">
+      <Text as="h2" variant="headingMd">
+        {isReview && !applied.length && !state.q ? "Nothing to review" : "No orders found"}
+      </Text>
+      <Text as="p" tone="subdued">
+        {isReview ? "Every order started in this app was finished in Shopify." : "Try a different search or change the filters."}
+      </Text>
+      {(state.q || applied.length > 0) && <Button onClick={clearFilters}>Clear filters</Button>}
+    </div>
+  );
 
-  function clearAll() {
-    setQueryInput("");
-    update(Object.fromEntries(LIST_FILTER_KEYS.map((key) => [key, ""])));
-  }
-
-  // --- Empty states -------------------------------------------------------
-
-  const filtered = Boolean(state.q || applied.length || state.view !== "all");
-  const unconfirmed = rows.filter((row) => !row.number).length;
-
-  let emptyState;
-  if (!filtered && !stack.length) {
-    emptyState = (
-      <EmptyState
-        heading="Take your first order"
-        image={EMPTY_IMAGE}
-        action={{ content: "Create order", onAction: () => navigate("/orders/create") }}
-      >
-        <p>Orders you take over WhatsApp, the phone or social media show up here with their live payment and fulfillment status.</p>
-      </EmptyState>
-    );
-  } else if (state.view === "review" && !state.q && !applied.length) {
-    emptyState = (
-      <div className="ord-empty">
-        <Text as="h2" variant="headingMd">
-          Nothing to review
-        </Text>
-        <Text as="p" tone="subdued">
-          Every order started in this app was finished in Shopify.
-        </Text>
-      </div>
-    );
-  } else {
-    emptyState = (
-      <div className="ord-empty">
-        <Text as="h2" variant="headingMd">
-          No orders found
-        </Text>
-        <Text as="p" tone="subdued">
-          Try a different search or change the filters.
-        </Text>
-        {(state.q || applied.length > 0) && <Button onClick={clearAll}>Clear filters</Button>}
-      </div>
-    );
-  }
-
-  // --- Rows ---------------------------------------------------------------
-
+  // --- Rows -----------------------------------------------------------------------
   const rowMarkup = rows.map((row, index) => {
-    const date = (
-      <time dateTime={row.date} title={formatFullDate(row.date, { timeZone })}>
-        {formatOrderDate(row.date, { timeZone })}
-      </time>
-    );
-    const total = (
-      <span className={row.cancelled ? "ord-subdued ord-num" : "ord-num"}>
-        {formatMoney(row.money?.amount, row.money?.currencyCode)}
+    const name = row.isDraft ? (
+      <Badge tone="warning">Unfinished</Badge>
+    ) : (
+      <span className="ord-inline">
+        <a href={adminUrl(row.id)} target="_top" className="ord-link ord-strong" data-primary-link onClick={(e) => e.stopPropagation()}>
+          {row.name}
+        </a>
+        {row.cancelled && <Badge>Cancelled</Badge>}
       </span>
     );
-    const checkButton = !row.number && (
-      <Button
-        size="slim"
-        loading={checking === row.key}
-        disabled={Boolean(checking) && checking !== row.key}
-        onClick={(event) => {
-          event?.stopPropagation?.();
-          check(row);
-        }}
-      >
+    const date = <time dateTime={row.date} title={formatFullDate(row.date, { timeZone })}>{formatOrderDate(row.date, { timeZone })}</time>;
+    const total = <span className={row.cancelled ? "ord-subdued ord-num" : "ord-num"}>{formatMoney(row.money.amount, row.money.currencyCode)}</span>;
+    const status = row.isDraft ? (
+      <Button size="slim" loading={checking === row.id} disabled={Boolean(checking)} onClick={() => finishDraft(row)}>
         Check status
       </Button>
+    ) : (
+      <>
+        <StatusBadge map={PAYMENT} value={row.payment} />
+        <StatusBadge map={FULFILLMENT} value={row.fulfillment} />
+      </>
     );
 
     if (smDown) {
       return (
-        <IndexTable.Row id={row.key} key={row.key} position={index}>
+        <IndexTable.Row id={row.id} key={row.id} position={index}>
           <div className="ord-mobile-row">
             <div className="ord-mobile-row__top">
-              <OrderName row={row} />
+              {name}
               {total}
             </div>
             <Text as="p" tone="subdued">
               {[row.customer, row.source].filter(Boolean).join(" · ")} · {date}
             </Text>
             <div className="ord-mobile-row__badges">
-              {row.number ? (
-                <>
-                  <LiveStatus row={row} map={PAYMENT} field="payment" />
-                  {row.available && <LiveStatus row={row} map={FULFILLMENT} field="fulfillment" />}
-                </>
-              ) : (
-                checkButton
-              )}
+              {status}
+              <AddressFlag check={row.addressCheck} />
             </div>
           </div>
         </IndexTable.Row>
       );
     }
-
     return (
-      <IndexTable.Row id={row.key} key={row.key} position={index} status={row.number ? undefined : "subdued"}>
-        <IndexTable.Cell>
-          <OrderName row={row} />
-        </IndexTable.Cell>
+      <IndexTable.Row id={row.id} key={row.id} position={index}>
+        <IndexTable.Cell>{name}</IndexTable.Cell>
         <IndexTable.Cell>{date}</IndexTable.Cell>
-        <IndexTable.Cell>{row.customer || <span className="ord-subdued">—</span>}</IndexTable.Cell>
-        <IndexTable.Cell>{row.source}</IndexTable.Cell>
+        <IndexTable.Cell>
+          <span className="ord-inline">
+            {row.customer ?? <span className="ord-subdued">—</span>}
+            <AddressFlag check={row.addressCheck} />
+          </span>
+        </IndexTable.Cell>
+        <IndexTable.Cell>{row.source ?? <span className="ord-subdued">—</span>}</IndexTable.Cell>
         <IndexTable.Cell>
           <div className="ord-align-end">{total}</div>
         </IndexTable.Cell>
-        <IndexTable.Cell>{row.number ? <LiveStatus row={row} map={PAYMENT} field="payment" /> : checkButton}</IndexTable.Cell>
         <IndexTable.Cell>
-          <LiveStatus row={row} map={FULFILLMENT} field="fulfillment" />
+          <span className="ord-inline">{status}</span>
         </IndexTable.Cell>
       </IndexTable.Row>
     );
   });
-
-  const firstLoad = orders.isLoading && !orders.data;
 
   return (
     <Page fullWidth>
@@ -405,101 +266,45 @@ export default function Orders() {
 
       <div className="ord-page">
         <div className="ord-banners">
-          {unconfirmed > 0 && state.view !== "review" && (
-            <Banner
-              tone="warning"
-              title={unconfirmed === 1 ? "1 order needs review" : `${unconfirmed} orders need review`}
-              action={{ content: "Show orders to review", onAction: () => update({ view: "review" }) }}
-            >
-              <p>Shopify has unfinished drafts from this app. Check their status to finish them before taking the orders again.</p>
-            </Banner>
-          )}
           <ErrorBanner error={checkError} onDismiss={() => setCheckError(null)} />
-          {orders.error && (
-            <ErrorBanner
-              title={orders.data ? "Couldn't refresh orders" : "Couldn't load orders"}
-              error={orders.error}
-              onRetry={() => orders.refetch()}
-            />
-          )}
+          <ErrorBanner error={orders.error} title="Couldn't load orders" onRetry={() => orders.refetch()} />
         </div>
-
         <Card padding="0">
           <IndexFilters
             tabs={VIEWS.map((v) => ({ id: v.id, content: v.label, isLocked: true }))}
             selected={VIEWS.indexOf(view)}
-            onSelect={(index) => {
-              // Drop panel filters the new view already decides, so they don't resurface later.
-              const fixedByView = VIEWS[index].filters;
-              update({
-                view: VIEWS[index].id,
-                ...(fixedByView.payment ? { payment: "" } : {}),
-                ...(fixedByView.fulfillment ? { fulfillment: "" } : {}),
-              });
-            }}
-            queryValue={queryInput}
+            onSelect={(i) => update({ view: VIEWS[i].id, ...(VIEWS[i].filters.payment && { payment: "" }), ...(VIEWS[i].filters.fulfillment && { fulfillment: "" }) })}
+            queryValue={typed}
             queryPlaceholder="Search by order number, customer, phone or email"
-            onQueryChange={setQueryInput}
-            onQueryClear={() => {
-              setQueryInput("");
-              update({ q: "" });
-            }}
+            onQueryChange={setTyped}
+            onQueryClear={() => setTyped("")}
             filters={filters}
             appliedFilters={applied}
-            onClearAll={clearAll}
-            cancelAction={{ onAction: clearAll, disabled: false, loading: false }}
+            onClearAll={clearFilters}
+            cancelAction={{ onAction: clearFilters }}
             mode={mode}
             setMode={setMode}
             canCreateNewView={false}
             loading={orders.isFetching}
           />
-          {firstLoad ? (
-            <div className="ord-skeleton" aria-busy="true" aria-label="Loading orders">
-              {Array.from({ length: 6 }, (_, i) => (
-                <div key={i} className="ord-skeleton__row">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </div>
-              ))}
-            </div>
-          ) : orders.error && !orders.data ? null : (
-            <div className={showingStale ? "ord-updating" : undefined}>
-              <IndexTable
-                resourceName={{ singular: "order", plural: "orders" }}
-                itemCount={rows.length}
-                selectable={false}
-                condensed={smDown}
-                loading={orders.isFetching && !firstLoad}
-                emptyState={emptyState}
-                pagination={
-                  stack.length > 0 || next
-                    ? {
-                        hasPrevious: stack.length > 0 && !orders.isFetching,
-                        hasNext: Boolean(next) && !orders.isFetching,
-                        label: `Page ${stack.length + 1}`,
-                        previousTooltip: "Newer orders",
-                        nextTooltip: "Older orders",
-                        onPrevious: () => setPages({ key: filterKey, stack: stack.slice(0, -1) }),
-                        onNext: () => setPages({ key: filterKey, stack: [...stack, next] }),
-                      }
-                    : undefined
-                }
-                headings={[
-                  { title: "Order" },
-                  { title: "Date" },
-                  { title: "Customer" },
-                  { title: "Source" },
-                  { title: "Total", alignment: "end" },
-                  { title: "Payment status" },
-                  { title: "Fulfillment status" },
-                ]}
-              >
-                {rowMarkup}
-              </IndexTable>
-            </div>
-          )}
+          <IndexTable
+            resourceName={{ singular: "order", plural: "orders" }}
+            itemCount={rows.length}
+            selectable={false}
+            condensed={smDown}
+            loading={orders.isFetching}
+            emptyState={orders.isLoading ? <div className="ord-empty">Loading orders…</div> : emptyState}
+            headings={[{ title: "Order" }, { title: "Date" }, { title: "Customer" }, { title: "Source" }, { title: "Total", alignment: "end" }, { title: "Status" }]}
+            pagination={{
+              hasPrevious: cursors.length > 0,
+              hasNext: Boolean(next),
+              label: `Page ${cursors.length + 1}`,
+              onPrevious: () => setPages({ search: query.search, cursors: cursors.slice(0, -1) }),
+              onNext: () => setPages({ search: query.search, cursors: [...cursors, next] }),
+            }}
+          >
+            {rowMarkup}
+          </IndexTable>
         </Card>
       </div>
     </Page>
