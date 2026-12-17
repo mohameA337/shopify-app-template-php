@@ -19,7 +19,7 @@ const tagValue = (tags, pattern) => tags.map((t) => t.match(pattern)?.[1]).find(
 // --- Store settings ----------------------------------------------------------
 
 const SHOP = `{
-  shop { currencyCode shipsToCountries }
+  shop { currencyCode shipsToCountries billingAddress { countryCodeV2 } }
   paymentTermsTemplates { id paymentTermsType }
 }`;
 
@@ -29,7 +29,12 @@ const SHOP = `{
 export async function loadStore() {
   const { shop, paymentTermsTemplates: terms } = await adminGraphql(SHOP);
   const cod = terms.find((t) => t.paymentTermsType === "FULFILLMENT") ?? terms.find((t) => t.paymentTermsType === "RECEIPT");
-  return { currency: shop.currencyCode, countries: shop.shipsToCountries, codTermsId: cod?.id ?? null };
+  return {
+    currency: shop.currencyCode,
+    countries: shop.shipsToCountries,
+    homeCountry: shop.billingAddress?.countryCodeV2 ?? null,
+    codTermsId: cod?.id ?? null,
+  };
 }
 
 // --- Customers ---------------------------------------------------------------
@@ -201,13 +206,20 @@ const RATES_FOR_ONE = `mutation ($input: DraftOrderInput!) {
 
 // Names of the products that have no shipping rate to this address on their own
 // (e.g. sent from a fulfillment location the store's rates don't cover).
+// Checks at most 20 products; one that can't be checked (Shopify busy) is just
+// left out, so naming the culprit never breaks the price itself.
 async function productsWithoutRates(input, lines) {
   const checks = lines
     .filter((line) => line.requiresShipping)
+    .slice(0, 20)
     .map(async (line) => {
-      const one = { lineItems: [{ variantId: line.variant.id, quantity: line.quantity }], shippingAddress: input.shippingAddress };
-      const { draftOrderCalculate: result } = await adminGraphql(RATES_FOR_ONE, { input: one });
-      return result.calculatedDraftOrder?.availableShippingRates.length ? null : line.name;
+      try {
+        const one = { lineItems: [{ variantId: line.variant.id, quantity: line.quantity }], shippingAddress: input.shippingAddress };
+        const { draftOrderCalculate: result } = await adminGraphql(RATES_FOR_ONE, { input: one });
+        return result.calculatedDraftOrder?.availableShippingRates.length ? null : line.name;
+      } catch {
+        return null;
+      }
     });
   return (await Promise.all(checks)).filter(Boolean);
 }
@@ -224,7 +236,11 @@ const FIND_DRAFT = `query ($query: String!) {
   draftOrders(first: 2, query: $query) { nodes { id tags order { ${ORDER_FIELDS} } } }
 }`;
 const DRAFT_BY_ID = `query ($id: ID!) {
-  draftOrder(id: $id) { id tags order { ${ORDER_FIELDS} } }
+  draftOrder(id: $id) { id ready tags order { ${ORDER_FIELDS} } }
+}`;
+
+const DRAFT_READY = `query ($id: ID!) {
+  draftOrder(id: $id) { ready order { id } }
 }`;
 const CREATE_DRAFT = `mutation ($input: DraftOrderInput!) {
   draftOrderCreate(input: $input) { draftOrder { id } userErrors { message } }
@@ -306,20 +322,35 @@ async function findDraft({ submissionId, draftId }) {
   return draftOrders.nodes.find((draft) => draft.tags.includes(tag)) ?? null;
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Shopify prepares a new draft in the background (its `ready` flag). Wait up to
+// about 5 seconds for it before completing.
+async function waitUntilReady(draftId, { tries = 6, delay = 800 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    const { draftOrder } = await adminGraphql(DRAFT_READY, { id: draftId });
+    if (!draftOrder || draftOrder.ready || draftOrder.order) return;
+    await sleep(delay);
+  }
+}
+
 // Turns a draft into a real order. If Shopify refuses (e.g. out of stock), the
 // draft is deleted so it can't be completed later with an old cart — unless it
-// was completed meanwhile (another tab), in which case that order is returned.
-async function completeDraft(draftId) {
+// was completed meanwhile (another tab), in which case that order is returned,
+// or it simply isn't ready yet, which is not a refusal ("Check status" later).
+async function completeDraft(draftId, waitOptions) {
+  await waitUntilReady(draftId, waitOptions);
   const { draftOrderComplete: result } = await adminGraphql(COMPLETE_DRAFT, { id: draftId });
   if (result.draftOrder?.order) return result.draftOrder.order;
   const { draftOrder } = await adminGraphql(DRAFT_BY_ID, { id: draftId });
   if (draftOrder?.order) return draftOrder.order;
+  if (draftOrder && !draftOrder.ready) throw new ShopifyError("Shopify is still preparing this order. Use “Check status” in a moment.");
   await adminGraphql(DELETE_DRAFT, { id: draftId }).catch(() => {});
   throw new OrderRefused(result.userErrors.map((e) => e.message).join(" ") || "Shopify didn't create the order.");
 }
 
-async function finishDraft(draft) {
-  const order = draft.order ?? (await completeDraft(draft.id));
+async function finishDraft(draft, waitOptions) {
+  const order = draft.order ?? (await completeDraft(draft.id, waitOptions));
   return tidyOrder(order, draft.tags);
 }
 
@@ -327,9 +358,9 @@ async function finishDraft(draft) {
 // (nothing was created: fix it and submit again). Any other error means it's
 // unknown whether the order exists: use checkSubmission before trying again.
 // `onDraftCreated(id)` lets the page remember the draft's id straight away.
-export async function createOrder(order, { submissionId, draftId, codTermsId, onDraftCreated }) {
+export async function createOrder(order, { submissionId, draftId, codTermsId, onDraftCreated, waitOptions }) {
   const existing = await findDraft({ submissionId, draftId });
-  if (existing) return finishDraft(existing);
+  if (existing) return finishDraft(existing, waitOptions);
 
   const input = {
     ...pricingInput(order),
@@ -341,14 +372,14 @@ export async function createOrder(order, { submissionId, draftId, codTermsId, on
   const { draftOrderCreate: created } = await adminGraphql(CREATE_DRAFT, { input });
   if (!created.draftOrder) throw new OrderRefused(created.userErrors.map((e) => e.message).join(" "));
   onDraftCreated?.(created.draftOrder.id);
-  return finishDraft({ id: created.draftOrder.id, tags: input.tags, order: null });
+  return finishDraft({ id: created.draftOrder.id, tags: input.tags, order: null }, waitOptions);
 }
 
 // After an interrupted submission: the order if Shopify has it, otherwise null
 // (nothing was created, so it's safe to submit again).
-export async function checkSubmission({ submissionId, draftId }) {
+export async function checkSubmission({ submissionId, draftId, waitOptions }) {
   const draft = await findDraft({ submissionId, draftId });
-  return draft ? finishDraft(draft) : null;
+  return draft ? finishDraft(draft, waitOptions) : null;
 }
 
 // --- Orders list -------------------------------------------------------------

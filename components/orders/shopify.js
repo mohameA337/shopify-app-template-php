@@ -34,7 +34,7 @@ export async function adminGraphql(query, variables = {}) {
     const message = body.errors?.map((e) => e.message).join(" ") || `Shopify returned ${response.status}.`;
     throw new ShopifyError(
       /access denied|protected-customer-data/i.test(message)
-        ? "This app doesn't have permission for that. Check the app's access in Shopify."
+        ? "You or this app don't have permission for that in Shopify. Ask the store owner to check your staff permissions."
         : message,
     );
   }
