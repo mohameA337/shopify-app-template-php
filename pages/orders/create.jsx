@@ -157,7 +157,12 @@ export default function CreateOrder() {
   }, [form]);
 
   // --- Validation -----------------------------------------------------------
-  const allErrors = validateOrder({ ...form, rules, shippingRates: quote && country ? rates : null });
+  const allErrors = validateOrder({
+    ...form,
+    rules,
+    shippingRates: quote?.shippingNeeded && country ? rates : null,
+    unshippable: quote?.unshippable,
+  });
   if (pricingProblem?.field === "items") allErrors.items = pricingProblem.message;
   if (pricingProblem?.field === "customDiscount") allErrors.customDiscount = pricingProblem.message;
   if (codeError) allErrors.discountCode = codeError;
@@ -421,6 +426,8 @@ export default function CreateOrder() {
                   setDiscountCode: applyCode,
                   setCustomDiscount: update("customDiscount"),
                   setShippingRate: update("shippingRate"),
+                  regionMissing: Boolean(rules?.zones.length) && !form.address.provinceCode,
+                  regionLabel: rules?.zoneLabel ?? "Governorate",
                 }}
                 quote={quote}
                 pricing={canPrice && !quoteIsCurrent && !pricing.error}

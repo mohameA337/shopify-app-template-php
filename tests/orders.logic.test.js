@@ -105,6 +105,12 @@ test("every missing or wrong field is reported", () => {
   assert.equal(errors.shipping, "Choose a shipping rate.");
 });
 
+test("no-rate messages name the products that can't be shipped", () => {
+  assert.match(validateOrder({ ...valid, shippingRates: [], shippingRate: null, unshippable: ["The 3p Fulfilled Snowboard"] }).shipping, /^The 3p Fulfilled Snowboard can't be shipped/);
+  assert.match(validateOrder({ ...valid, shippingRates: [], shippingRate: null, unshippable: ["A", "B"] }).shipping, /^A, B can't be shipped.*Remove them/);
+  assert.equal(validateOrder({ ...valid, shippingRates: null, shippingRate: null }).shipping, undefined, "digital-only orders need no rate");
+});
+
 test("shipping and region rules depend on what Shopify returned", () => {
   assert.match(validateOrder({ ...valid, shippingRates: [], shippingRate: null }).shipping, /no shipping rate/);
   assert.equal(validateOrder({ ...valid, shippingRates: null, shippingRate: null }).shipping, undefined, "no address yet");

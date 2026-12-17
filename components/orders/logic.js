@@ -66,7 +66,16 @@ const REQUIRED_ADDRESS = {
 // Everything that must be right before an order can be reviewed.
 // `rules` are the country's regions from Shopify (null if unavailable).
 // Returns { fieldName: message }; empty means valid.
-export function validateOrder({ items, address, email, note, customDiscount, discountCode, rules, shippingRates, shippingRate }) {
+// Why there's no shipping rate: name the products that can't be shipped when known.
+export function noRatesMessage(unshippable = []) {
+  if (unshippable.length === 1) return `${unshippable[0]} can't be shipped to this address. Remove it, or add a shipping rate for it in Shopify.`;
+  if (unshippable.length > 1) return `${unshippable.join(", ")} can't be shipped to this address. Remove them, or add shipping rates for them in Shopify.`;
+  return "Your store has no shipping rate for this address. Check Settings → Shipping and delivery in Shopify.";
+}
+
+// `shippingRates` is null when shipping can't be judged yet (no products or
+// address) or isn't needed (only digital products).
+export function validateOrder({ items, address, email, note, customDiscount, discountCode, rules, shippingRates, shippingRate, unshippable }) {
   const errors = {};
   if (!items.length) errors.items = "Add at least one product.";
   if (items.length > MAX_LINES) errors.items = `An order can have at most ${MAX_LINES} products.`;
@@ -92,11 +101,7 @@ export function validateOrder({ items, address, email, note, customDiscount, dis
   if (discount) errors.customDiscount = discount;
   const code = codeError(discountCode);
   if (code) errors.discountCode = code;
-  if (shippingRates && !shippingRate) {
-    errors.shipping = shippingRates.length
-      ? "Choose a shipping rate."
-      : "Your store has no shipping rate for this address. Check Settings → Shipping and delivery in Shopify.";
-  }
+  if (shippingRates && !shippingRate) errors.shipping = shippingRates.length ? "Choose a shipping rate." : noRatesMessage(unshippable);
   return errors;
 }
 

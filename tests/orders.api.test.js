@@ -50,6 +50,7 @@ function calculated(overrides = {}) {
           {
             name: "Snowboard",
             quantity: 2,
+            requiresShipping: true,
             originalUnitPriceSet: money("600.0"),
             originalTotalSet: money("1200.0"),
             variant: { id: order.items[0].id, inventoryQuantity: 5, inventoryPolicy: "DENY", inventoryItem: { tracked: true }, product: { status: "ACTIVE" } },
@@ -102,7 +103,7 @@ const tidied = () => {
   reply({ tagsRemove: { userErrors: [] } });
 };
 
-test("createOrder makes an unpaid draft, completes it, and leaves the order without the app's tags", async () => {
+test("createOrder makes an unpaid draft, completes it, and leaves only the source tag on the order", async () => {
   reply({ draftOrders: { nodes: [] } });
   reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
   reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001" } }, userErrors: [] } });
@@ -117,11 +118,11 @@ test("createOrder makes an unpaid draft, completes it, and leaves the order with
   assert.deepEqual(created, { id: "O1", name: "#1001" });
   const input = sent[1].variables.input;
   assert.deepEqual(input.paymentTerms, { paymentTermsTemplateId: "TERMS-7" });
-  assert.deepEqual(input.tags, ["laravel-template-dev", "source:Phone", "submission-abc"]);
+  assert.deepEqual(input.tags, ["laravel-template-dev", "Phone", "source:Phone", "submission-abc"]);
   assert.equal(input.customAttributes, undefined, "no extra lines in the order details");
 
   assert.deepEqual(sent[3].variables.metafields, [{ ownerId: "O1", namespace: "$app", key: "source", type: "single_line_text_field", value: "Phone" }]);
-  assert.deepEqual(sent[4].variables, { id: "O1", tags: input.tags }, "then the copied tags are removed from the order");
+  assert.deepEqual(sent[4].variables, { id: "O1", tags: ["laravel-template-dev", "source:Phone", "submission-abc"] }, "then the internal tags are removed; \"Phone\" stays");
 });
 
 test("retrying a submission reuses its draft instead of creating another", async () => {
@@ -248,4 +249,24 @@ test("the order keeps its tags if the source can't be saved, so it never disappe
   const created = await createOrder({ ...order, address: { ...order.address, phone: "+201000000000" }, source: "Phone", note: "" }, { submissionId: "abc", codTermsId: "T" });
   assert.deepEqual(created, { id: "O1", name: "#1001" }, "the order is still created");
   assert.equal(sent.some((r) => /tagsRemove/.test(r.query)), false, "tags were not removed");
+});
+
+test("when nothing can be shipped, the product causing it is named", async () => {
+  const board = calculated().draftOrderCalculate.calculatedDraftOrder.lineItems[0];
+  const thirdParty = { ...board, name: "The 3p Fulfilled Snowboard", variant: { ...board.variant, id: "gid://shopify/ProductVariant/3" } };
+  reply(calculated({ lineItems: [board, thirdParty], availableShippingRates: [] }));
+  // Each product checked on its own: the first ships, the 3p one doesn't.
+  reply({ draftOrderCalculate: { calculatedDraftOrder: { availableShippingRates: [{ handle: "std" }] } } });
+  reply({ draftOrderCalculate: { calculatedDraftOrder: { availableShippingRates: [] } } });
+  const quote = await priceOrder(order);
+  assert.deepEqual(quote.unshippable, ["The 3p Fulfilled Snowboard"]);
+  assert.deepEqual(quote.shippingRates, []);
+});
+
+test("an order of gift cards needs no shipping", async () => {
+  const card = { ...calculated().draftOrderCalculate.calculatedDraftOrder.lineItems[0], name: "Gift Card", requiresShipping: false };
+  reply(calculated({ lineItems: [card], availableShippingRates: [] }));
+  const quote = await priceOrder(order);
+  assert.equal(quote.shippingNeeded, false);
+  assert.equal(sent.length, 1, "no per-product checks");
 });
