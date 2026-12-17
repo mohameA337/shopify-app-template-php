@@ -21,8 +21,15 @@ class DbSessionStorage implements SessionStorage
             if ($dbSession->refresh_expires_at && $dbSession->refresh_expires_at <= now()->toDateTimeString()) {
                 return null;
             }
-            OfflineToken::renew($dbSession);
-            $dbSession->saveOrFail();
+            try {
+                OfflineToken::renew($dbSession);
+                $dbSession->saveOrFail();
+            } catch (\Throwable $e) {
+                // Shopify refused or couldn't be reached: treat the shop as needing to sign in again
+                // (the app asks for re-authorization) instead of failing the whole request.
+                Log::warning('Could not renew the offline token for '.$dbSession->shop.': '.$e->getMessage());
+                return null;
+            }
         }
 
         if ($dbSession) {
