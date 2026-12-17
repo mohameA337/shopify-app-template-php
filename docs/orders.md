@@ -64,9 +64,10 @@ them to Shopify). The only other request is to Shopify's public address service.
 | 3 | `searchCustomers` | `customers(query)` | Typing in customer search (after a short pause) | No |
 | 4 | — (App Bridge) | Product picker | "Browse" or typing in product search | No |
 | 5 | `priceOrder` | `draftOrderCalculate` | Products, address, discounts or shipping change (after 0.4 s) | **No**, preview only |
-| 6 | `createOrder` | `draftOrders(tag)` → `draftOrderCreate` → `draftOrderComplete` | "Create order" in the review | **Yes**, creates the order |
-| 7 | `checkSubmission` | `draftOrders(tag)` (→ `draftOrderComplete`) | "Check status" after an interruption | Only finishes an existing draft |
-| 8 | `listOrders` | `orders(query)` or `draftOrders(query)` | Orders page opens, filters, paging | No |
+| 6 | `createOrder` | find draft → `draftOrderCreate` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` | "Create order" in the review | **Yes**, creates the order |
+| 7 | `checkSubmission` | `draftOrder(id)` or `draftOrders(tag)` (→ `draftOrderComplete` → tidy) | "Check status" after an interruption | Only finishes this submission's draft |
+| — | `ensureSourceField` | `metafieldDefinition` (→ `metafieldDefinitionCreate`) | First tidy or list of a visit | Creates the hidden field once per store |
+| 8 | `listOrders` | `currentAppInstallation` (once), then `orders(query)` or `draftOrders(query)` | Orders page opens, filters, paging | No |
 
 `createOrder` may also call `draftOrderDelete` (see step 6 below).
 
@@ -118,13 +119,24 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
       sent; if a draft already exists, it's reused, so a retry can never create a
       second order.
    3. **Creates a draft order** (`draftOrderCreate`) with the products, discounts,
-      chosen shipping rate, address, payment terms, note and tags:
-      `laravel-template-dev`, the source (e.g. `WhatsApp` and `source:WhatsApp`),
-      `payment:cod`, `submission-<id>`.
+      chosen shipping rate, address, payment terms and note. The draft is tagged
+      `laravel-template-dev`, `source:<source>` and `submission-<id>`, so it can be
+      found again (duplicate protection, "Needs review").
    4. **Completes it** (`draftOrderComplete`), which turns it into a real, unpaid
       order and adjusts stock. If Shopify refuses (e.g. out of stock), the draft
       is deleted (`draftOrderDelete`) so it can't be completed later with an old
       cart, and the reason is shown.
+   5. **Tidies the order:** the source is saved in a hidden app field
+      (`$app.source`, created by the app once per store with search filtering on),
+      and only then are the tags Shopify copied from the draft removed. If saving
+      the source fails, the tags stay, so the order never disappears from the list.
+      The order details then show no app tags or extra lines.
+
+   The draft's id is saved in the form the moment the draft is created, so a
+   later "Check status" looks it up directly instead of through Shopify's search
+   (which can lag by up to a minute). If the order is changed after an
+   interruption, the next attempt uses a new submission id, so an old draft is
+   never completed by mistake.
 7. **After success** a toast offers "View order", the saved form is cleared,
    and the page goes to Orders.
 
@@ -133,7 +145,7 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 | Situation | What staff see | Why it's safe |
 |---|---|---|
 | Shopify refuses (out of stock, invalid data) | Red banner with Shopify's reason; the form stays filled | Nothing was created; the next attempt uses a new id |
-| Connection lost while creating | Yellow "This order might already exist" banner; form locked | "Check status" (step 7) looks the order up by its tag: finishes it if Shopify has the draft, or unlocks if nothing was created |
+| Connection lost, or Shopify busy/erroring, while creating | Yellow "This order might already exist" banner; form locked | "Check status" (step 7) looks the draft up (by id when known): finishes it if Shopify has it, or unlocks if nothing was created. Only a clear "no" from Shopify unlocks the form without checking |
 | Shopify busy (rate limit) | "Shopify is busy. Wait a moment and try again." | Nothing was sent as a write |
 | Store has no shipping rate for the address | Message under Shipping; can't review | The merchant must add a rate in Shopify |
 | Page reloaded or left mid-order | "We restored the order you were working on." | The form, including an interrupted submission's id, is kept in this browser tab |
@@ -143,7 +155,8 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
 1. The filters (tab, search, source, payment, fulfillment, date) live in the URL,
    so Back and reloading keep them.
 2. `listSearch` in `logic.js` turns them into one Shopify search string, always
-   limited to this app's orders (`tag:'laravel-template-dev'`). Typed text can't
+   limited to this app's orders: orders whose hidden source field is set (or,
+   for older orders, that carry the `laravel-template-dev` tag). Typed text can't
    add filters of its own. Dates use the staff member's timezone.
 3. `listOrders` runs it (`orders(query)`), 25 per page, newest first. Paging uses
    Shopify's cursors.
@@ -151,7 +164,22 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
    source (from its tag), total, payment and fulfillment status, and Shopify's
    own address check: **Check address** / **Invalid address**.
 5. **Needs review** lists drafts this app started but never finished
-   (`draftOrders` with `status:open`). "Check status" finishes them.
+   (`draftOrders` with `status:open`). "Review in Shopify" opens each one on
+   Shopify's draft page, where staff check its prices and complete or delete it.
+   The list never completes an old draft by itself.
+
+## How an app order differs from a storefront order
+
+Products, prices, discounts, shipping, tax, customer, address, notes and
+fulfillment look the same. These differ because Shopify decides them:
+
+- **Payment:** "Payment due on fulfillment" (payment terms) instead of
+  "Payment pending · Cash on Delivery (COD)". Draft orders can only be made unpaid
+  through payment terms; completing with the COD method marks them paid.
+- **Sales channel:** the app, not "Online Store".
+- **Timeline:** "Order created from draft order #D…".
+- **No conversion summary or fraud analysis:** there was no online checkout.
+- **No order confirmation email:** completing a draft has no option to send one.
 
 ## Limits to know
 
