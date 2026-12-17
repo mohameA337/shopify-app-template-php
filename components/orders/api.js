@@ -95,7 +95,7 @@ const CALCULATE = `mutation ($input: DraftOrderInput!) {
     calculatedDraftOrder {
       currencyCode taxesIncluded discountCodes
       lineItems {
-        name quantity
+        name quantity requiresShipping
         originalUnitPriceSet { shopMoney { amount } }
         originalTotalSet { shopMoney { amount } }
         variant { id inventoryQuantity inventoryPolicy inventoryItem { tracked } product { status } }
@@ -127,7 +127,8 @@ export class OrderProblem extends Error {
 
 // Shopify prices the order exactly as it will be charged. Nothing is saved.
 export async function priceOrder(order) {
-  const { draftOrderCalculate: result } = await adminGraphql(CALCULATE, { input: pricingInput(order) });
+  const input = pricingInput(order);
+  const { draftOrderCalculate: result } = await adminGraphql(CALCULATE, { input });
   if (result.userErrors.length) {
     const message = result.userErrors.map((e) => e.message).join(" ");
     const aboutProducts = result.userErrors.some((e) => String(e.field ?? "").includes("lineItems"));
@@ -156,6 +157,16 @@ export async function priceOrder(order) {
     throw new OrderProblem("discountCode", reasons.join(" ") || `The code “${order.discountCode}” can't be used on this order.`);
   }
 
+  // Shipping: gift cards and other digital products don't need any. When nothing
+  // can be shipped to this address, find which products cause it (Shopify only
+  // says "no rates" for the whole order).
+  const shippingNeeded = calc.lineItems.some((line) => line.requiresShipping);
+  const shippingRates = shippingNeeded ? calc.availableShippingRates : [];
+  let unshippable = [];
+  if (shippingNeeded && !shippingRates.length && input.shippingAddress && calc.lineItems.length > 1) {
+    unshippable = await productsWithoutRates(input, calc.lineItems);
+  }
+
   return {
     currency: calc.currencyCode,
     taxesIncluded: calc.taxesIncluded,
@@ -174,12 +185,31 @@ export async function priceOrder(order) {
       amount: d.totalAmount.amount,
     })),
     customDiscount: money(calc.appliedDiscount?.amountSet),
-    shippingRates: calc.availableShippingRates,
+    shippingNeeded,
+    shippingRates,
+    unshippable,
     subtotal: money(calc.totalLineItemsPriceSet),
     shipping: money(calc.totalShippingPriceSet),
     tax: money(calc.totalTaxSet),
     total: money(calc.totalPriceSet),
   };
+}
+
+const RATES_FOR_ONE = `mutation ($input: DraftOrderInput!) {
+  draftOrderCalculate(input: $input) { calculatedDraftOrder { availableShippingRates { handle } } }
+}`;
+
+// Names of the products that have no shipping rate to this address on their own
+// (e.g. sent from a fulfillment location the store's rates don't cover).
+async function productsWithoutRates(input, lines) {
+  const checks = lines
+    .filter((line) => line.requiresShipping)
+    .map(async (line) => {
+      const one = { lineItems: [{ variantId: line.variant.id, quantity: line.quantity }], shippingAddress: input.shippingAddress };
+      const { draftOrderCalculate: result } = await adminGraphql(RATES_FOR_ONE, { input: one });
+      return result.calculatedDraftOrder?.availableShippingRates.length ? null : line.name;
+    });
+  return (await Promise.all(checks)).filter(Boolean);
 }
 
 // --- Creating the order --------------------------------------------------------
@@ -239,9 +269,10 @@ function ensureSourceField() {
 }
 
 // The draft keeps the app's tags (duplicate protection and "Needs review" look
-// drafts up by them), but the order should look like any other order. So once
-// it exists, its copied tags are removed and its source is saved in the hidden
-// app field. Best effort: the order already exists.
+// drafts up by them). Shopify copies them to the order, so once it exists the
+// internal ones are removed; only the plain source tag (e.g. "WhatsApp") stays,
+// so staff can tell app orders from storefront orders. The source is also saved
+// in the hidden app field the Orders page searches. Best effort: the order exists.
 const SAVE_SOURCE = `mutation ($metafields: [MetafieldsSetInput!]!) {
   metafieldsSet(metafields: $metafields) { metafields { id } userErrors { message } }
 }`;
@@ -259,7 +290,7 @@ async function tidyOrder(order, draftTags) {
       metafields: [{ ownerId: order.id, namespace: "$app", key: "source", type: "single_line_text_field", value: source }],
     });
     if (metafieldsSet.userErrors.length) return order;
-    await adminGraphql(REMOVE_TAGS, { id: order.id, tags: draftTags });
+    await adminGraphql(REMOVE_TAGS, { id: order.id, tags: draftTags.filter((tag) => tag !== source) });
   } catch {
     // Best effort: the order exists either way; its tags just stay.
   }
@@ -304,7 +335,7 @@ export async function createOrder(order, { submissionId, draftId, codTermsId, on
     ...pricingInput(order),
     phone: order.address.phone,
     paymentTerms: { paymentTermsTemplateId: codTermsId },
-    tags: [APP_TAG, `source:${order.source}`, submissionTag(submissionId)],
+    tags: [APP_TAG, order.source, `source:${order.source}`, submissionTag(submissionId)],
     ...(order.note ? { note: order.note } : {}),
   };
   const { draftOrderCreate: created } = await adminGraphql(CREATE_DRAFT, { input });

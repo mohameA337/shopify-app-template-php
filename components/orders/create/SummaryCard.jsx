@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { BlockStack, Button, ButtonGroup, Card, ChoiceList, Divider, Icon, InlineError, InlineStack, Tag, Text, TextField } from "@shopify/polaris";
 import { CashDollarIcon } from "@shopify/polaris-icons";
-import { SOURCES, formatMoney, westernDigits } from "../logic";
+import { SOURCES, formatMoney, noRatesMessage, westernDigits } from "../logic";
 import { ErrorBanner } from "../shared";
 
 // Subtotal, every discount Shopify applied, shipping, tax and total.
@@ -92,15 +92,24 @@ function CustomDiscount({ value, onChange, currency, error, disabled }) {
   );
 }
 
-// The shipping rates configured in the merchant's Shopify settings for this address.
-function ShippingRates({ rates, selected, onSelect, currency, error, disabled }) {
-  if (!rates) {
-    return (
-      <Text as="p" tone="subdued">
-        Add products and a delivery address to see shipping rates.
+// The shipping rates configured in the merchant's Shopify settings for this
+// address. Shopify needs the region (governorate/state) to pick rates, so
+// without it there's nothing to choose yet — say why instead of showing nothing.
+function ShippingRates({ rates, needed, unshippable, selected, onSelect, currency, error, disabled, regionMissing, regionLabel }) {
+  const note = (tone, text) => (
+    <BlockStack gap="100">
+      <Text as="h3" variant="headingSm">
+        Shipping
       </Text>
-    );
-  }
+      <Text as="p" tone={tone}>
+        {text}
+      </Text>
+    </BlockStack>
+  );
+  if (!rates) return note("subdued", "Add products and a delivery address to see shipping rates.");
+  if (!needed) return note("subdued", "No shipping needed: nothing in this order is shipped.");
+  if (regionMissing) return note("subdued", `Select a ${regionLabel.toLowerCase()} to see your shipping rates.`);
+  if (!rates.length) return note("critical", noRatesMessage(unshippable));
   return (
     <BlockStack gap="100">
       <ChoiceList
@@ -153,11 +162,15 @@ export function SummaryCard({ form, quote, pricing, pricingError, onRetryPricing
         <div id="field-shipping">
           <ShippingRates
             rates={quote?.shippingRates && form.address.countryCode ? quote.shippingRates : null}
+            needed={quote?.shippingNeeded}
+            unshippable={quote?.unshippable}
             selected={form.shippingRate}
             onSelect={form.setShippingRate}
             currency={currency}
             error={errors.shipping}
             disabled={disabled}
+            regionMissing={form.regionMissing}
+            regionLabel={form.regionLabel}
           />
         </div>
 
@@ -165,7 +178,7 @@ export function SummaryCard({ form, quote, pricing, pricingError, onRetryPricing
         {pricingError ? (
           <ErrorBanner error={pricingError} title="Couldn't get the price from Shopify" onRetry={onRetryPricing} />
         ) : quote ? (
-          <Totals quote={quote} updating={pricing} shippingPending={!form.shippingRate} />
+          <Totals quote={quote} updating={pricing} shippingPending={quote.shippingNeeded && !form.shippingRate} />
         ) : (
           <Text as="p" tone="subdued">
             {form.items.length ? "Calculating…" : "Add products to see the total."}
