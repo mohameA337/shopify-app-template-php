@@ -140,13 +140,3 @@ Route::post('/api/webhooks', function (Request $request) {
         return response()->json(['message' => "Got an exception when handling '$topic' webhook"], 500);
     }
 });
-
-Route::middleware(\App\Http\Middleware\OrderAccess::class)->prefix('api')->group(function () {
-    $controller = \App\Http\Controllers\OrderController::class;
-    Route::get('orders', [$controller, 'index']);
-    Route::post('orders/search', [$controller, 'index']);
-    Route::post('customers/search', [$controller, 'customers']);
-    Route::post('orders/preview', [$controller, 'preview']);
-    Route::post('orders', [$controller, 'store']);
-    Route::post('orders/{submission}/check', [$controller, 'check'])->whereUuid('submission');
-});

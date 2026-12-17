@@ -1,5 +1,0 @@
-query FindDraft($query: String!) {
-  draftOrders(first: 2, query: $query) {
-    nodes { id status tags order { id name currentTotalPriceSet { shopMoney { amount currencyCode } } } }
-  }
-}

@@ -1,6 +1,0 @@
-mutation CreateDraft($input: DraftOrderInput!) {
-  draftOrderCreate(input: $input) {
-    draftOrder { id }
-    userErrors { field message }
-  }
-}

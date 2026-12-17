@@ -14,9 +14,6 @@ class VerifyCsrfToken extends Middleware
     protected $except = [
         'api/products/count',
         'api/products',
-        'api/orders',
-        'api/orders/*',
-        'api/customers/search',
         'api/graphql',
         'api/webhooks',
     ];
