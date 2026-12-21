@@ -64,7 +64,7 @@ them to Shopify). The only other request is to Shopify's public address service.
 | 3 | `searchCustomers` | `customers(query)` | Typing in customer search (after a short pause) | No |
 | 4 | — (App Bridge) | Product picker | "Browse" or typing in product search | No |
 | 5 | `priceOrder` | `draftOrderCalculate` | Products, address, discounts or shipping change (after 0.4 s) | **No**, preview only |
-| 6 | `createOrder` | find draft → `draftOrderCreate` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` | "Create order" in the review | **Yes**, creates the order |
+| 6 | `createOrder` | find draft → `draftOrderCreate` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` → `paymentTermsDelete` | "Create order" in the review | **Yes**, creates the order |
 | 7 | `checkSubmission` | `draftOrder(id)` or `draftOrders(tag)` (→ `draftOrderComplete` → tidy) | "Check status" after an interruption | Only finishes this submission's draft |
 | — | `ensureSourceField` | `metafieldDefinition` (→ `metafieldDefinitionCreate`) | First tidy or list of a visit | Creates the hidden field once per store |
 | 8 | `listOrders` | `metafieldDefinition` check (once), then `orders(query)` or `draftOrders(query)` | Orders page opens, filters, paging | No |
@@ -141,7 +141,11 @@ open page ─► 1 load store settings ─► fill the form ─► 5 Shopify pri
       (`laravel-template-dev`, `source:…`, `submission-…`). The plain source tag
       (e.g. `WhatsApp`) stays on purpose: it's how staff tell app orders from
       storefront orders. If saving the source fails, all tags stay, so the order
-      never disappears from the list.
+      never disappears from the list. Then the payment terms are removed
+      (`paymentTermsDelete`): they're only needed to create the order unpaid,
+      and without them it stays "Payment pending" with the full amount to
+      collect, but Shopify admin no longer shows "Due when entire order is
+      fulfilled". If removing them fails, the order keeps them.
 
    The draft's id is saved in the form the moment the draft is created, so a
    later "Check status" looks it up directly instead of through Shopify's search
@@ -192,9 +196,10 @@ fulfillment look the same. App orders carry one tag on purpose, their source
 (e.g. `WhatsApp`), so staff can tell them apart. These also differ because
 Shopify decides them:
 
-- **Payment:** "Payment due on fulfillment" (payment terms) instead of
-  "Payment pending · Cash on Delivery (COD)". Draft orders can only be made unpaid
-  through payment terms; completing with the COD method marks them paid.
+- **Payment:** "Payment pending" with the payment method "manual" instead of
+  "Cash on Delivery (COD)". Draft orders can only be made unpaid through payment
+  terms (completing with the COD method marks them paid), so the order is
+  created with "Due on fulfillment" terms, which are removed right after.
 - **Sales channel:** the app, not "Online Store".
 - **Timeline:** "Order created from draft order #D…".
 - **No conversion summary or fraud analysis:** there was no online checkout.
