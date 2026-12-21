@@ -1,10 +1,10 @@
 import {
-  Card,
+  LegacyCard,
   Page,
   Layout,
   TextContainer,
   Image,
-  Stack,
+  LegacyStack,
   Link,
   Text,
 } from "@shopify/polaris";
@@ -18,18 +18,18 @@ import { ProductsCard } from "../components";
 export default function HomePage() {
   const { t } = useTranslation();
   return (
-    <Page narrowWidth>
-      <TitleBar title={t("HomePage.title")} primaryAction={null} />
+    <Page narrowWidth primaryAction={{content: "Orders", url: "/orders"}}>
+      <TitleBar title={t("HomePage.title")} />
       <Layout>
         <Layout.Section>
-          <Card sectioned>
-            <Stack
+          <LegacyCard sectioned>
+            <LegacyStack
               wrap={false}
               spacing="extraTight"
               distribution="trailing"
               alignment="center"
             >
-              <Stack.Item fill>
+              <LegacyStack.Item fill>
                 <TextContainer spacing="loose">
                   <Text as="h2" variant="headingMd">
                     {t("HomePage.heading")}
@@ -71,8 +71,8 @@ export default function HomePage() {
                     />
                   </p>
                 </TextContainer>
-              </Stack.Item>
-              <Stack.Item>
+              </LegacyStack.Item>
+              <LegacyStack.Item>
                 <div style={{ padding: "0 20px" }}>
                   <Image
                     source={trophyImage}
@@ -80,9 +80,9 @@ export default function HomePage() {
                     width={120}
                   />
                 </div>
-              </Stack.Item>
-            </Stack>
-          </Card>
+              </LegacyStack.Item>
+            </LegacyStack>
+          </LegacyCard>
         </Layout.Section>
         <Layout.Section>
           <ProductsCard />

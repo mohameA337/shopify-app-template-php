@@ -1,15 +1,9 @@
-import { useCallback } from "react";
+import { Link } from "react-router-dom";
 import { AppProvider } from "@shopify/polaris";
-import { useNavigate } from "@shopify/app-bridge-react";
 import "@shopify/polaris/build/esm/styles.css";
 import { getPolarisTranslations } from "../../utils/i18nUtils";
 
 function AppBridgeLink({ url, children, external, ...rest }) {
-  const navigate = useNavigate();
-  const handleClick = useCallback(() => {
-    navigate(url);
-  }, [url]);
-
   const IS_EXTERNAL_LINK_REGEX = /^(?:[a-z][a-z\d+.-]*:|\/\/)/;
 
   if (external || IS_EXTERNAL_LINK_REGEX.test(url)) {
@@ -21,9 +15,9 @@ function AppBridgeLink({ url, children, external, ...rest }) {
   }
 
   return (
-    <a {...rest} onClick={handleClick}>
+    <Link {...rest} to={url}>
       {children}
-    </a>
+    </Link>
   );
 }
 

@@ -4,16 +4,6 @@ import { fileURLToPath } from "url";
 import https from "https";
 import react from "@vitejs/plugin-react";
 
-if (
-  process.env.npm_lifecycle_event === "build" &&
-  !process.env.CI &&
-  !process.env.SHOPIFY_API_KEY
-) {
-  console.warn(
-    "\nBuilding the frontend app without an API key. The frontend build will not run without an API key. Set the SHOPIFY_API_KEY environment variable when running the build command.\n",
-  );
-}
-
 const proxyOptions = {
   target: `http://127.0.0.1:${process.env.BACKEND_PORT}`,
   changeOrigin: false,
@@ -21,9 +11,9 @@ const proxyOptions = {
   ws: false,
 };
 
-const host = process.env.HOST
-  ? process.env.HOST.replace(/https?:\/\//, "")
-  : "localhost";
+// HOST is the public app URL from the Shopify CLI: a tunnel host, or
+// https://localhost:<port> with `--use-localhost`. Compare the hostname only.
+const host = process.env.HOST ? new URL(process.env.HOST).hostname : "localhost";
 
 let hmrConfig;
 if (host === "localhost") {
@@ -44,10 +34,15 @@ if (host === "localhost") {
 
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
-  plugins: [react()],
-  define: {
-    "process.env.SHOPIFY_API_KEY": JSON.stringify(process.env.SHOPIFY_API_KEY),
-  },
+  plugins: [
+    react(),
+    {
+      name: "shopify-client-id",
+      transformIndexHtml(html) {
+        return html.replace("__SHOPIFY_API_KEY__", process.env.SHOPIFY_API_KEY || "__SHOPIFY_API_KEY__");
+      },
+    },
+  ],
   resolve: {
     preserveSymlinks: true,
   },
