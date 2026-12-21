@@ -230,7 +230,7 @@ async function productsWithoutRates(input, lines) {
 // look for that tag, so retrying a submission returns the same order instead
 // of making a second one.
 
-const ORDER_FIELDS = "id name";
+const ORDER_FIELDS = "id name paymentTerms { id }";
 
 const FIND_DRAFT = `query ($query: String!) {
   draftOrders(first: 2, query: $query) { nodes { id tags order { ${ORDER_FIELDS} } } }
@@ -295,6 +295,23 @@ const SAVE_SOURCE = `mutation ($metafields: [MetafieldsSetInput!]!) {
 const REMOVE_TAGS = `mutation ($id: ID!, $tags: [String!]!) {
   tagsRemove(id: $id, tags: $tags) { userErrors { message } }
 }`;
+const REMOVE_TERMS = `mutation ($id: ID!) {
+  paymentTermsDelete(input: { paymentTermsId: $id }) { deletedId userErrors { message } }
+}`;
+
+// The "Due on fulfillment" terms are only needed to create the order unpaid
+// (a draft completed without them is marked paid). Once the order exists
+// they're removed: it stays "Payment pending" with the full amount to collect,
+// and Shopify admin no longer shows "Due when entire order is fulfilled".
+// Best effort: if it fails, the order keeps its terms.
+async function removePaymentTerms(order) {
+  if (!order.paymentTerms?.id) return;
+  try {
+    await adminGraphql(REMOVE_TERMS, { id: order.paymentTerms.id });
+  } catch {
+    // The order exists either way.
+  }
+}
 
 // The tags are only removed once the source is safely in the hidden field, so
 // an order can never lose both (it would vanish from the Orders page).
@@ -351,7 +368,9 @@ async function completeDraft(draftId, waitOptions) {
 
 async function finishDraft(draft, waitOptions) {
   const order = draft.order ?? (await completeDraft(draft.id, waitOptions));
-  return tidyOrder(order, draft.tags);
+  await tidyOrder(order, draft.tags);
+  await removePaymentTerms(order);
+  return { id: order.id, name: order.name };
 }
 
 // Returns { id, name } of the order. Throws OrderRefused when Shopify refused

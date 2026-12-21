@@ -129,6 +129,30 @@ test("createOrder makes an unpaid draft, completes it, and leaves only the sourc
   assert.deepEqual(sent[4].variables, { id: "O1", tags: ["laravel-template-dev", "source:Phone", "submission-abc"] }, "then the internal tags are removed; \"Phone\" stays");
 });
 
+test("once the order exists its payment terms are removed, so Shopify doesn't show \"Due when entire order is fulfilled\"", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001", paymentTerms: { id: "PT-9" } } }, userErrors: [] } });
+  tidied();
+  reply({ paymentTermsDelete: { deletedId: "PT-9", userErrors: [] } });
+
+  const created = await createOrder({ ...order, source: "Phone", note: "" }, { submissionId: "abc", codTermsId: "TERMS-7" });
+  assert.deepEqual(created, { id: "O1", name: "#1001" });
+  assert.equal(sent[1].variables.input.paymentTerms.paymentTermsTemplateId, "TERMS-7", "created unpaid with the terms");
+  assert.match(sent.at(-1).query, /paymentTermsDelete/);
+  assert.deepEqual(sent.at(-1).variables, { id: "PT-9" }, "then the terms are removed");
+});
+
+test("the order is still returned when removing its payment terms fails", async () => {
+  reply({ draftOrders: { nodes: [] } });
+  reply({ draftOrderCreate: { draftOrder: { id: "D1" }, userErrors: [] } });
+  reply({ draftOrderComplete: { draftOrder: { order: { id: "O1", name: "#1001", paymentTerms: { id: "PT-9" } } }, userErrors: [] } });
+  tidied();
+  answers.push(new TypeError("Failed to fetch"));
+
+  assert.deepEqual(await createOrder({ ...order, source: "Phone", note: "" }, { submissionId: "abc", codTermsId: "T" }), { id: "O1", name: "#1001" });
+});
+
 test("retrying a submission reuses its draft instead of creating another", async () => {
   reply({ draftOrders: { nodes: [draftOrder("D1", { id: "O1", name: "#1001" })] } });
   tidied();
