@@ -28,7 +28,7 @@ import {
   FULFILLMENT,
   PAYMENT,
   SEARCHABLE_FULFILLMENT,
-  SOURCES,
+  LIST_SOURCES,
   VIEWS,
   dateRangeError,
   formatDay,
@@ -149,7 +149,7 @@ export default function Orders() {
   const view = VIEWS.find((v) => v.id === state.view);
   const isReview = view.id === "review";
   const filters = [
-    choiceFilter("source", "Source", SOURCES.map((s) => ({ label: s, value: s })), state.source, update),
+    choiceFilter("source", "Source", LIST_SOURCES.map((s) => ({ label: s, value: s })), state.source, update),
     choiceFilter("payment", "Payment status", Object.entries(PAYMENT).map(([value, p]) => ({ label: p.label, value })), state.payment, update, Boolean(view.filters.payment) || isReview),
     choiceFilter("fulfillment", "Fulfillment status", SEARCHABLE_FULFILLMENT.map((value) => ({ label: FULFILLMENT[value].label, value })), state.fulfillment, update, Boolean(view.filters.fulfillment) || isReview),
     { key: "date", label: "Date created", filter: <DateFilter from={state.from} until={state.until} presets={presets} onChange={update} /> },
