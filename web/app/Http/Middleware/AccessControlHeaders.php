@@ -18,16 +18,17 @@ class AccessControlHeaders
      */
     public function handle(Request $request, Closure $next)
     {
-        if (Context::$IS_EMBEDDED_APP) {
+        /** @var Response $response */
+        $response = $next($request);
 
-            /** @var Response $response */
-            $response = $next($request);
-
+        // Not for the storefront checkout (api/proxy/*): only pages on the store
+        // itself may use it, never other websites.
+        if (Context::$IS_EMBEDDED_APP && !$request->is('api/proxy/*')) {
             $response->headers->set("Access-Control-Allow-Origin", "*");
             $response->headers->set("Access-Control-Allow-Header", "Authorization");
             $response->headers->set("Access-Control-Expose-Headers", 'X-Shopify-API-Request-Failure-Reauthorize-Url');
-
-            return $response;
         }
+
+        return $response;
     }
 }
