@@ -1,7 +1,35 @@
-# This file stores configurations for your Shopify app.
+client_id = "d1b36f2442b774248d577f1c16bd6d38"
+application_url = "https://example.com"
+embedded = true
+name = "Laravel Template Dev"
 
-client_id = ""
+[build]
+automatically_update_urls_on_dev = true
 
 [access_scopes]
-# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products"
+scopes = "write_products,read_inventory,read_customers,write_orders,write_draft_orders,write_payment_terms,write_app_proxy"
+optional_scopes = []
+use_legacy_install_flow = true
+
+# The order pages call the Shopify Admin API straight from the browser
+# (no app backend). "online" = each request runs as the logged-in staff member,
+# with their Shopify permissions.
+[access.admin]
+direct_api_mode = "online"
+embedded_app_direct_api_access = true
+
+# The storefront checkout: Shopify forwards store.com/apps/cod/* to
+# <url>/*, adding a signature (checked by VerifyAppProxy). The url is
+# replaced with the tunnel address during `npm run dev`.
+[app_proxy]
+url = "https://example.com/api/proxy"
+prefix = "apps"
+subpath = "cod"
+
+[webhooks]
+api_version = "2026-10"
+
+[auth]
+redirect_urls = [
+  "https://example.com/api/auth/callback"
+]

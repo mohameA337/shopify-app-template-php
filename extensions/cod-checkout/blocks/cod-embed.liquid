@@ -1,0 +1,50 @@
+{%- comment -%}
+  Loaded on every storefront page while the embed is on. cod-embed.js is tiny:
+  it sends "Check out" buttons to our checkout, and loads the checkout itself
+  only on the checkout page (where the app proxy put <div id="cod-checkout">).
+{%- endcomment -%}
+<script
+  src="{{ 'cod-embed.js' | asset_url }}"
+  defer
+  data-checkout-src="{{ 'cod-checkout.js' | asset_url }}"
+  data-css="{{ 'cod-checkout.css' | asset_url }}"
+  data-path="{{ block.settings.path | default: '/apps/cod' | escape }}"
+  data-redirect="{{ block.settings.redirect_checkout }}"
+  data-product-button="{% if template.name == 'product' and block.settings.product_button %}true{% endif %}"
+  data-product-button-label="{{ block.settings.product_button_label | default: 'Order now – Cash on delivery' | escape }}"
+  data-locale="{{ request.locale.iso_code }}"
+></script>
+
+{% schema %}
+{
+  "name": "COD checkout",
+  "target": "body",
+  "settings": [
+    {
+      "type": "checkbox",
+      "id": "redirect_checkout",
+      "label": "Send Check out buttons to the cash on delivery checkout",
+      "default": true
+    },
+    {
+      "type": "checkbox",
+      "id": "product_button",
+      "label": "Show an “Order now – Cash on delivery” button on product pages",
+      "default": true
+    },
+    {
+      "type": "text",
+      "id": "product_button_label",
+      "label": "Product page button text",
+      "default": "Order now – Cash on delivery"
+    },
+    {
+      "type": "text",
+      "id": "path",
+      "label": "Checkout path",
+      "default": "/apps/cod",
+      "info": "Change only if you renamed the app's storefront path."
+    }
+  ]
+}
+{% endschema %}

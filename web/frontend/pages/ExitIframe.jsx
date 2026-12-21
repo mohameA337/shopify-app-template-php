@@ -1,5 +1,4 @@
-import { Redirect } from "@shopify/app-bridge/actions";
-import { useAppBridge, Loading } from "@shopify/app-bridge-react";
+import { useAppBridge } from "@shopify/app-bridge-react";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { Banner, Layout, Page } from "@shopify/polaris";
@@ -10,39 +9,34 @@ export default function ExitIframe() {
   const [showWarning, setShowWarning] = useState(false);
 
   useEffect(() => {
-    if (!!app && !!search) {
-      const params = new URLSearchParams(search);
-      const redirectUri = params.get("redirectUri");
+    const redirectUri = new URLSearchParams(search).get("redirectUri");
+    try {
       const url = new URL(decodeURIComponent(redirectUri));
-
-      if (
-        [location.hostname, "admin.shopify.com"].includes(url.hostname) ||
+      if (url.protocol === "https:" && (
+        url.origin === location.origin || url.hostname === "admin.shopify.com" ||
         url.hostname.endsWith(".myshopify.com")
-      ) {
-        const redirect = Redirect.create(app);
-        redirect.dispatch(
-          Redirect.Action.REMOTE,
-          decodeURIComponent(redirectUri)
-        );
-      } else {
-        setShowWarning(true);
+      )) {
+        app.loading(true);
+        window.open(url.href, "_top");
+        return () => app.loading(false);
       }
+    } catch {
+      // Missing or malformed redirect target.
     }
-  }, [app, search, setShowWarning]);
+    setShowWarning(true);
+  }, [app, search]);
 
   return showWarning ? (
     <Page narrowWidth>
       <Layout>
         <Layout.Section>
           <div style={{ marginTop: "100px" }}>
-            <Banner title="Redirecting outside of Shopify" status="warning">
+            <Banner title="Redirecting outside of Shopify" tone="warning">
               Apps can only use /exitiframe to reach Shopify or the app itself.
             </Banner>
           </div>
         </Layout.Section>
       </Layout>
     </Page>
-  ) : (
-    <Loading />
-  );
+  ) : null;
 }

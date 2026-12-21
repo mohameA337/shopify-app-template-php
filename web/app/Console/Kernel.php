@@ -24,7 +24,8 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule)
     {
-        // $schedule->command('inspire')->hourly();
+        // Deletes storefront order attempts older than 30 days (CodSubmission).
+        $schedule->command('model:prune')->daily();
     }
 
     /**

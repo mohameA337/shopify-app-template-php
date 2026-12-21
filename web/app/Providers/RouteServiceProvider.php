@@ -59,5 +59,14 @@ class RouteServiceProvider extends ServiceProvider
         RateLimiter::for('api', function (Request $request) {
             return Limit::perMinute(60)->by($request->ip());
         });
+
+        // Storefront checkout, per customer device (the real IP VerifyAppProxy
+        // found) and store. Over the limit, Laravel answers 429 by itself.
+        // Generous: mobile networks often share one IP between many customers.
+        $device = fn (Request $request) => $request->attributes->get('shop').'|'.$request->attributes->get('clientIp');
+        RateLimiter::for('cod-config', fn (Request $request) => Limit::perMinute(30)->by($device($request)));
+        RateLimiter::for('cod-quote', fn (Request $request) => Limit::perMinute(120)->by($device($request)));
+        RateLimiter::for('cod-order', fn (Request $request) => Limit::perHour(30)->by($device($request)));
+        RateLimiter::for('cod-status', fn (Request $request) => Limit::perMinute(60)->by($device($request)));
     }
 }

@@ -35,11 +35,8 @@ use Shopify\Webhooks\Topics;
 
 Route::fallback(function (Request $request) {
     if (Context::$IS_EMBEDDED_APP &&  $request->query("embedded", false) === "1") {
-        if (env('APP_ENV') === 'production') {
-            return file_get_contents(public_path('index.html'));
-        } else {
-            return file_get_contents(base_path('frontend/index.html'));
-        }
+        $index = env('APP_ENV') === 'production' ? public_path('index.html') : base_path('frontend/index.html');
+        return str_replace('__SHOPIFY_API_KEY__', e(Context::$API_KEY), file_get_contents($index));
     } else {
         return redirect(Utils::getEmbeddedAppUrl($request->query("host", null)) . "/" . $request->path());
     }

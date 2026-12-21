@@ -48,6 +48,27 @@ class Kernel extends HttpKernel
     ];
 
     /**
+     * The order middleware must run in, whatever order routes list them.
+     * Laravel's default list, plus VerifyAppProxy before the rate limiter:
+     * the storefront limits count per store and customer device, which only
+     * VerifyAppProxy knows (and unsigned requests must not use anyone's limit).
+     *
+     * @var array
+     */
+    protected $middlewarePriority = [
+        \Illuminate\Cookie\Middleware\EncryptCookies::class,
+        \Illuminate\Session\Middleware\StartSession::class,
+        \Illuminate\View\Middleware\ShareErrorsFromSession::class,
+        \Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests::class,
+        \App\Http\Middleware\VerifyAppProxy::class,
+        \Illuminate\Routing\Middleware\ThrottleRequests::class,
+        \Illuminate\Routing\Middleware\ThrottleRequestsWithRedis::class,
+        \Illuminate\Session\Middleware\AuthenticateSession::class,
+        \Illuminate\Routing\Middleware\SubstituteBindings::class,
+        \Illuminate\Auth\Middleware\Authorize::class,
+    ];
+
+    /**
      * The application's route middleware.
      *
      * These middleware may be assigned to groups or used individually.
@@ -66,5 +87,6 @@ class Kernel extends HttpKernel
 
         'shopify.auth' => \App\Http\Middleware\EnsureShopifySession::class,
         'shopify.installed' => \App\Http\Middleware\EnsureShopifyInstalled::class,
+        'shopify.proxy' => \App\Http\Middleware\VerifyAppProxy::class,
     ];
 }
