@@ -131,7 +131,7 @@ class FakeShopify
         if (str_contains($query, 'currentAppInstallation { id }')) {
             return 'installation';
         }
-        foreach (['draftOrderCalculate', 'draftOrderCreate', 'draftOrderComplete', 'draftOrderDelete', 'draftOrders(',
+        foreach (['paymentTermsDelete', 'draftOrderCalculate', 'draftOrderCreate', 'draftOrderComplete', 'draftOrderDelete', 'draftOrders(',
             'metafieldDefinitionCreate', 'metafieldDefinition(', 'metafieldsSet', 'tagsRemove', 'paymentTermsTemplates', 'customer('] as $op) {
             if (str_contains($query, $op)) {
                 return rtrim($op, '(');
@@ -170,7 +170,8 @@ class FakeShopify
                 $d = &$this->drafts[$vars['id']];
                 if (!$d['order'] && $this->completeWorks && $d['ready']) {
                     $n = $this->nextOrder++;
-                    $d['order'] = ['id' => "gid://shopify/Order/$n", 'name' => "#$n", 'statusPageUrl' => "https://shop/orders/$n"];
+                    $d['order'] = ['id' => "gid://shopify/Order/$n", 'name' => "#$n", 'statusPageUrl' => "https://shop/orders/$n",
+                        'paymentTerms' => ['id' => "gid://shopify/PaymentTerms/$n"]];
                 }
                 return ['draftOrderComplete' => $d['order']
                     ? ['draftOrder' => ['order' => $d['order']], 'userErrors' => []]
@@ -197,6 +198,13 @@ class FakeShopify
                     $this->store['currentAppInstallation']['settings'] = ['jsonValue' => json_decode($set['value'], true)];
                 }
                 return ['metafieldsSet' => ['metafields' => [['id' => 'mf']], 'userErrors' => []]];
+            case 'paymentTermsDelete':
+                foreach ($this->drafts as &$draft) {
+                    if (($draft['order']['paymentTerms']['id'] ?? null) === $vars['id']) {
+                        $draft['order']['paymentTerms'] = null;
+                    }
+                }
+                return ['paymentTermsDelete' => ['deletedId' => $vars['id'], 'userErrors' => []]];
             case 'tagsRemove':
                 return ['tagsRemove' => ['userErrors' => []]];
         }

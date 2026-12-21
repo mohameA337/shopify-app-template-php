@@ -88,6 +88,21 @@ class CheckoutPlaceTest extends ProxyTestCase
         $this->assertSame(['laravel-template-dev', 'source:COD checkout', "submission-{$this->ticket}"], $this->shopify->inputs['tagsRemove']['tags']);
     }
 
+    public function test_the_payment_terms_are_removed_once_the_order_exists()
+    {
+        $this->place()->assertStatus(201);
+
+        $this->assertSame(['id' => 'gid://shopify/PaymentTerms/1001'], $this->shopify->inputs['paymentTermsDelete']);
+        $this->assertNull($this->shopify->drafts['gid://shopify/DraftOrder/1']['order']['paymentTerms']);
+    }
+
+    public function test_the_order_is_still_created_when_removing_the_payment_terms_fails()
+    {
+        $this->shopify->failNext['paymentTermsDelete'] = 'unreachable';
+
+        $this->place()->assertStatus(201)->assertJson(['orderName' => '#1001']);
+    }
+
     public function test_the_hidden_source_field_is_created_once_when_missing()
     {
         $this->shopify->sourceFieldExists = false;

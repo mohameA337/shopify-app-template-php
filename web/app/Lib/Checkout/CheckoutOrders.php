@@ -53,7 +53,7 @@ class CheckoutOrders
       draftOrderCreate(input: $input) { draftOrder { id totalPriceSet { shopMoney { amount } } } userErrors { field message } }
     }';
     private const DRAFT_READY = 'query ($id: ID!) { draftOrder(id: $id) { ready order { id } } }';
-    private const ORDER_FIELDS = 'id name statusPageUrl';
+    private const ORDER_FIELDS = 'id name statusPageUrl paymentTerms { id }';
     private const COMPLETE_DRAFT = 'mutation ($id: ID!) {
       draftOrderComplete(id: $id) { draftOrder { order { '.self::ORDER_FIELDS.' } } userErrors { message } }
     }';
@@ -74,6 +74,7 @@ class CheckoutOrders
       metafieldsSet(metafields: $metafields) { metafields { id } userErrors { message } }
     }';
     private const REMOVE_TAGS = 'mutation ($id: ID!, $tags: [String!]!) { tagsRemove(id: $id, tags: $tags) { userErrors { message } } }';
+    private const REMOVE_TERMS = 'mutation ($id: ID!) { paymentTermsDelete(input: { paymentTermsId: $id }) { deletedId userErrors { message } } }';
 
     // Waiting for a new draft to be ready: up to 6 checks, 0.8 s apart (about 5 s).
     // Tests set the pause to 0.
@@ -347,6 +348,7 @@ class CheckoutOrders
         }
 
         $this->tidy($order, $draft['tags']);
+        $this->removePaymentTerms($order);
         if ($row->attempts > 1) {
             $this->deleteStrayDrafts($row, $draft['id']);
         }
@@ -448,6 +450,24 @@ class CheckoutOrders
                 return;
             }
             $this->shopify->query(self::REMOVE_TAGS, ['id' => $order['id'], 'tags' => array_values(array_diff($tags, [self::SOURCE]))]);
+        } catch (ShopifyException $e) {
+            report($e);
+        }
+    }
+
+    // The "Due on fulfillment" terms only exist to create the order unpaid
+    // (a draft completed without them is marked paid). Once the order exists
+    // they're removed: it stays "Payment pending" with the full amount to
+    // collect, and the admin no longer shows "Due when entire order is
+    // fulfilled", like a storefront cash on delivery order. Best effort.
+    private function removePaymentTerms(array $order): void
+    {
+        $termsId = $order['paymentTerms']['id'] ?? null;
+        if (!$termsId) {
+            return;
+        }
+        try {
+            $this->shopify->query(self::REMOVE_TERMS, ['id' => $termsId]);
         } catch (ShopifyException $e) {
             report($e);
         }
