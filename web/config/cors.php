@@ -15,7 +15,9 @@ return [
     |
     */
 
-    'paths' => ['api/*', 'sanctum/csrf-cookie'],
+    // Not api/proxy/*: the storefront checkout is only for pages on the store
+    // itself (through Shopify's app proxy), never for other websites.
+    'paths' => ['api/auth*', 'api/products*', 'api/graphql', 'api/webhooks', 'api/checkout-settings', 'sanctum/csrf-cookie'],
 
     'allowed_methods' => ['*'],
 

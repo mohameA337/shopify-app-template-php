@@ -1,0 +1,7 @@
+# The storefront COD checkout: an app embed the merchant switches on in the
+# theme editor. It sends the store's "Check out" buttons to our checkout page
+# (store.com/apps/cod/checkout, served through the app proxy) and builds the
+# page there.
+name = "COD checkout"
+type = "theme"
+uid = "a0ae9906-c009-2ad7-8425-20c8b03f747bc6afc2f9"

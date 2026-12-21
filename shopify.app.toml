@@ -7,7 +7,7 @@ name = "Laravel Template Dev"
 automatically_update_urls_on_dev = true
 
 [access_scopes]
-scopes = "write_products,read_inventory,read_customers,write_orders,write_draft_orders,write_payment_terms"
+scopes = "write_products,read_inventory,read_customers,write_orders,write_draft_orders,write_payment_terms,write_app_proxy"
 optional_scopes = []
 use_legacy_install_flow = true
 
@@ -17,6 +17,14 @@ use_legacy_install_flow = true
 [access.admin]
 direct_api_mode = "online"
 embedded_app_direct_api_access = true
+
+# The storefront checkout: Shopify forwards store.com/apps/cod/* to
+# <url>/*, adding a signature (checked by VerifyAppProxy). The url is
+# replaced with the tunnel address during `npm run dev`.
+[app_proxy]
+url = "https://example.com/api/proxy"
+prefix = "apps"
+subpath = "cod"
 
 [webhooks]
 api_version = "2026-10"
