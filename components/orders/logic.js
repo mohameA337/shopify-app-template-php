@@ -2,6 +2,10 @@
 // `npm test` (node --test).
 
 export const SOURCES = ["WhatsApp", "Phone", "Instagram", "Facebook", "In person", "Other"];
+// Orders placed by customers in the storefront checkout (extensions/cod-checkout).
+// Listed and filtered on the Orders page; never chosen by staff.
+export const STOREFRONT_SOURCE = "COD checkout";
+export const LIST_SOURCES = [...SOURCES, STOREFRONT_SOURCE];
 export const MAX_LINES = 50;
 export const MAX_QUANTITY = 999;
 export const NOTE_LIMIT = 1000;
@@ -300,7 +304,7 @@ export function readListState(params) {
   return {
     view: VIEWS.some((v) => v.id === value("view")) ? value("view") : "all",
     q: value("q"),
-    source: SOURCES.includes(value("source")) ? value("source") : "",
+    source: LIST_SOURCES.includes(value("source")) ? value("source") : "",
     payment: PAYMENT[value("payment")] ? value("payment") : "",
     fulfillment: SEARCHABLE_FULFILLMENT.includes(value("fulfillment")) ? value("fulfillment") : "",
     from: day("from"),

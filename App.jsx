@@ -21,6 +21,7 @@ export default function App() {
           <NavMenu>
             <a href="/" rel="home">{t("HomePage.title")}</a>
             <a href="/orders">Orders</a>
+            <a href="/checkout-settings">Checkout settings</a>
             <a href="/pagename">{t("NavigationMenu.pageName")}</a>
           </NavMenu>
           <Routes pages={pages} />
