@@ -50,7 +50,7 @@ Shopify Admin GraphQL API (the store's offline token)  — draft orders
 | `GET /apps/cod/config` | `config()` | Currency, countries, settings, `available`, logged-in customer's details | `shop`, `paymentTermsTemplates`, app metafield (cached 5 min); `customer(id)` |
 | `GET /apps/cod/regions/{country}` | `regions()` | A country's regions when the browser can't reach Shopify's address service | (address service, cached a day) |
 | `POST /apps/cod/quote` | `quote()` | Price, shipping options, discounts, tax, problems | `draftOrderCalculate` |
-| `POST /apps/cod/orders` | `place()` | Creates the order | `draftOrderCalculate` → `draftOrderCreate` → `draftOrder(ready)` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` |
+| `POST /apps/cod/orders` | `place()` | Creates the order | `draftOrderCalculate` → `draftOrderCreate` → `draftOrder(ready)` → `draftOrderComplete` → `metafieldsSet` → `tagsRemove` → `paymentTermsDelete` |
 | `GET /apps/cod/orders/{ticket}` | `status()` | Where an order stands; finishes an interrupted one | `draftOrder(id)` / `draftOrders(tag)` → maybe `draftOrderComplete` |
 
 ## Placing an order, exactly once
@@ -68,8 +68,12 @@ Shopify Admin GraphQL API (the store's offline token)  — draft orders
    courier collects). The draft id is saved at once; the draft's own total is
    checked again.
 5. Wait for the draft to be ready, `draftOrderComplete`, then tidy: the source
-   "COD checkout" goes into the hidden `$app.source` field and the internal tags
-   are removed. The customer goes to Shopify's Thank-you page.
+   "COD checkout" goes into the hidden `$app.source` field, the internal tags
+   are removed, and the payment terms are removed (`paymentTermsDelete`). The
+   terms are only needed to create the order unpaid; without them the order
+   stays "Payment pending" with the full amount to collect, and the admin no
+   longer shows "Due when entire order is fulfilled". The customer goes to
+   Shopify's Thank-you page.
 
 When the outcome is unknown (connection lost, Shopify error, crash) the page
 shows "Confirming your order…" and asks `status()`, which finds the draft by id
@@ -111,6 +115,8 @@ minutes.
 
 - Orders completed from a draft don't get Shopify's order-confirmation email;
   the customer sees Shopify's Thank-you page.
+- The order's payment method shows as "manual", not "Cash on Delivery (COD)":
+  Shopify doesn't let apps name it on draft orders.
 - One currency: a cart in another currency (a market abroad) goes to Shopify's checkout.
 - No CAPTCHA yet: the limits and bot traps stop simple abuse, not a determined attacker.
 - A guest's email may link the order to an existing Shopify customer with that email (as Shopify's own checkout does).
